@@ -1,6 +1,7 @@
 //! Pure-Rust MVT 2.1 polygon/line pyramid encoder and `PMTiles` v3 archive builder for `Flightbag`.
 
 pub mod archive;
+pub mod chartset;
 pub mod clip;
 pub mod ipfs;
 pub mod manifest;
@@ -18,6 +19,7 @@ use flightbag_nasr::boolean2d::polygons_bbox;
 use flightbag_nasr::{NasrAirspaceCounts, NasrArchiveFingerprint, ResolvedCycle};
 
 pub use archive::ArchiveError;
+pub use chartset::{ChartSetSource, write_chart_set};
 pub use ipfs::{
     ArtifactCidRecord, ArtifactStorage, CID_RECORD_SUFFIX, CycleDirectory, IpfsCycle, IpfsImport,
     IpfsOptions, IpfsPublication, PIN_RECORD_FILE, PinRecord, read_cycle_directory,

@@ -395,6 +395,35 @@ unpin_expired_cycles() {
   ipfs_unpin_expired "$previous" "$keep"
 }
 
+# Uploads every sheet of chart set `chart_set` found in `dir` to the cycle's Release: the
+# marker is removed first and uploaded last, so the scheduled publisher lists the set only
+# once all of it is there.
+upload_chart_set() {
+  local chart_set="$1" date="$2" dir="$3" authority marker manifest artifact sheets=0
+  local gh="${GH_BIN:-gh}" tag="airac-$2"
+  authority="$(chart_set_authority "$chart_set")"
+  marker="$(chart_set_marker "$chart_set")"
+  compgen -G "$dir/chart_${authority}.*.json" >/dev/null || return 0
+  if ! "$gh" release view "$tag" --json tagName >/dev/null 2>&1; then
+    "$gh" release create "$tag" --title "Flightbag FAA editions — ${date} [Experimental Prototype]" \
+      --notes "**EXPERIMENTAL PROTOTYPE — NOT FOR NAVIGATION OR FLIGHT.** Cycle-stamped FAA editions effective ${date}T09:01:00Z. Verify every artifact against its .sha256 companion." || return 1
+  fi
+  "$gh" release delete-asset "$tag" "$marker" -y >/dev/null 2>&1 || true
+  for manifest in "$dir"/chart_"$authority".*.json; do
+    artifact="$(jq -r '.chart_pmtiles.file' "$manifest")"
+    [ -f "$dir/$artifact.cid.json" ] || { echo "error: $artifact has no CID companion" >&2; return 1; }
+    log "uploading $artifact to $tag"
+    "$gh" release upload "$tag" "$dir/$artifact" "$dir/$artifact.sha256" "$dir/$artifact.cid.json" \
+      "$manifest" --clobber || return 1
+    sheets=$((sheets + 1))
+  done
+  jq -n --arg a "$authority" --argjson n "$sheets" \
+    --slurpfile m <(jq -s '[.[] | {file: .chart_pmtiles.file, sha256_hex: .chart_pmtiles.sha256_hex}] | sort_by(.file)' \
+      "$dir"/chart_"$authority".*.json) \
+    '{authority: $a, sheets: $n, files: $m[0]}' >"$dir/$marker"
+  "$gh" release upload "$tag" "$dir/$marker" --clobber
+}
+
 # --- Direct run: pin a locally built cycle directory ---------------------------------------
 ipfs_pin_directory_main() {
   local dir="${1:?usage: ipfs-pin.sh <cycle directory named YYYY-MM-DD>}" date sidecar artifact product
@@ -432,6 +461,9 @@ ipfs_pin_directory_main() {
       log "uploading the records of $artifact to airac-$date"
       "${GH_BIN:-gh}" release upload "airac-$date" "$dir/$(product_manifest "$product")" \
         "$dir/$artifact.sha256" "$dir/$artifact.cid.json" --clobber
+    done
+    for chart_set in $CHART_SETS; do
+      upload_chart_set "$chart_set" "$date" "$dir" || FAILED=true
     done
   fi
   [ "$FAILED" = "false" ]

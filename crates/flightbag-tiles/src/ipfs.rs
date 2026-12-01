@@ -131,6 +131,9 @@ pub enum ArtifactStorage {
     Release,
     /// IPFS only: too large for the static site and never uploaded as a Release asset.
     Ipfs,
+    /// A Release asset never mirrored on the static site: one sheet of a chart set whose
+    /// sheets together exceed what the site holds.
+    ReleaseOnly,
 }
 
 /// How a rolling manifest refers to IPFS.
@@ -229,7 +232,7 @@ pub fn annotate_entries(
             .as_ref()
             .and_then(|d| d.records.iter().find(|record| record.file == entry.file));
         let (Some(directory), Some(record)) = (directory.as_ref(), record) else {
-            if entry.storage == ArtifactStorage::Release {
+            if entry.storage != ArtifactStorage::Ipfs {
                 kept.push(entry);
             }
             continue;
@@ -252,8 +255,10 @@ pub fn annotate_entries(
             (ArtifactStorage::Ipfs, None) => {
                 entry.url = format!("ipfs://{directory_cid}/{}", entry.file);
             }
-            (ArtifactStorage::Release, Some(url)) => entry.mirror_urls = vec![url],
-            (ArtifactStorage::Release, None) => {}
+            (ArtifactStorage::Release | ArtifactStorage::ReleaseOnly, Some(url)) => {
+                entry.mirror_urls = vec![url];
+            }
+            (ArtifactStorage::Release | ArtifactStorage::ReleaseOnly, None) => {}
         }
         cycles.insert(
             entry.effective_date.clone(),

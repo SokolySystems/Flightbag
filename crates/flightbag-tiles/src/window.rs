@@ -209,7 +209,7 @@ fn indexed(
         file: entry.file.clone(),
         size_bytes: entry.size_bytes,
         sha256_hex: entry.sha256_hex.clone(),
-        release_url: (entry.storage == ArtifactStorage::Release).then(|| entry.url.clone()),
+        release_url: (entry.storage != ArtifactStorage::Ipfs).then(|| entry.url.clone()),
         site_path: on_site(entry, site_max_bytes).then(|| {
             format!(
                 "{SITE_CYCLES_PREFIX}/{}/{}",
