@@ -36,6 +36,7 @@ fn manifest(entries: Vec<RollingEntry>) -> RollingManifest {
         schema_version: 2,
         disclaimer: PROTOTYPE_DISCLAIMER.to_owned(),
         ipfs: None,
+        ipns: std::collections::BTreeMap::new(),
         entries,
     }
 }

@@ -28,6 +28,8 @@ from urllib.parse import parse_qs, unquote, urlsplit
 STATE = Path(sys.argv[1])
 TOKEN = "test-token"
 LOCK = threading.Lock()
+KEYS = {}
+NAMES = {}
 BLOCKS = {}  # cid -> bytes (a whole single-leaf file, or a directory node)
 KUBO_PINS = {}  # cid -> name
 PSA_PINS = []  # {"requestid", "status", "pin": {"cid", "name", "origins"}}
@@ -146,6 +148,18 @@ class Handler(BaseHTTPRequestHandler):
             BLOCKS[cid] = data
             record(f"kubo block {cid}")
             return self.reply(200, {"Key": cid, "Size": len(data)})
+        if command == "key/gen":
+            KEYS[query["arg"]] = "k51fake" + hashlib.sha256(query["arg"].encode()).hexdigest()[:24]
+            return self.reply(200, {"Name": query["arg"], "Id": KEYS[query["arg"]]})
+        if command == "key/list":
+            return self.reply(200, {"Keys": [{"Name": n, "Id": i} for n, i in sorted(KEYS.items())]})
+        if command == "name/publish":
+            key, path = query.get("key", "self"), query.get("arg", "")
+            if key not in KEYS or not path.startswith("/ipfs/") or path[len("/ipfs/"):] not in BLOCKS:
+                return self.reply(500, {"Message": f"cannot publish {path} under {key}", "Type": "error"})
+            NAMES[KEYS[key]] = path
+            record(f"kubo name {key} {path} lifetime={query.get('lifetime', '')} ttl={query.get('ttl', '')}")
+            return self.reply(200, {"Name": KEYS[key], "Value": path})
         if command == "swarm/connect":
             record(f"kubo connect {query['arg']}")
             return self.reply(200, {"Strings": ["connect success"]})
@@ -219,7 +233,10 @@ class Handler(BaseHTTPRequestHandler):
     def gateway(self, path):
         root, _, name = path.partition("/")
         held = set(KUBO_PINS) | {p["pin"]["cid"] for p in PSA_PINS if p["status"] == "pinned"}
-        child = directory_links(BLOCKS[root]).get(name) if root in held and root in BLOCKS else None
+        if not name and root in held and root in BLOCKS:
+            child = root
+        else:
+            child = directory_links(BLOCKS[root]).get(name) if root in held and root in BLOCKS else None
         if knob("gateway-down") or child not in BLOCKS:
             return self.reply(503 if knob("gateway-down") else 404)
         data = BLOCKS[child]
