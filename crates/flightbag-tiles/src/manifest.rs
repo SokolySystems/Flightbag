@@ -85,6 +85,10 @@ pub struct RollingManifest {
     /// no listed artifact has a recorded CID.
     #[serde(default)]
     pub ipfs: Option<IpfsPublication>,
+    /// IPNS name per authority: a fixed address that always resolves to a manifest of that
+    /// authority's current and upcoming entries, so a client can follow it across cycles.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub ipns: std::collections::BTreeMap<String, String>,
     /// Published artifact entries sorted deterministically by `(authority, effective_from_utc)`.
     pub entries: Vec<RollingEntry>,
 }
@@ -561,11 +565,13 @@ pub fn build_rolling_manifest(
             .then_with(|| a.effective_from_utc.cmp(&b.effective_from_utc))
     });
 
+    let ipns = ipfs.ipns_names.clone();
     let ipfs = annotate_entries(&mut entries, cycles_dir, ipfs)?;
     let manifest = RollingManifest {
         schema_version: 2,
         disclaimer: PROTOTYPE_DISCLAIMER.to_owned(),
         ipfs,
+        ipns,
         entries,
     };
 

@@ -80,6 +80,8 @@ cmp -s "$site/cycles/current/airspace.pmtiles" "$site/cycles/2026-10-29/airspace
 [ -f "$site/cycles/2026-11-26/airspace.pmtiles" ] || fail "upcoming edition must be pre-staged under its own path"
 [ ! -e "$site/styles/airspace_vfr_sectional.json" ] || fail "sectional style needs archives the site cannot host"
 [ -f "$FAKE_GH_ROOT/flightbag-manifest/manifest.json" ] || fail "rolling manifest Release missing"
+jq -e --slurpfile names "$root/ipns-names.json" '.ipns == $names[0]' "$site/manifest.json" >/dev/null \
+    || fail "the rolling manifest must carry every product's IPNS name"
 deploy_if_staged
 
 # Idle rerun: nothing new upstream, nothing to write, nothing to deploy.

@@ -143,6 +143,8 @@ pub struct IpfsOptions {
     pub gateway: Option<String>,
     /// Filenames of artifacts whose storage is [`ArtifactStorage::Ipfs`].
     pub ipfs_only_files: Vec<String>,
+    /// IPNS name per authority under which its current and upcoming entries are published.
+    pub ipns_names: std::collections::BTreeMap<String, String>,
 }
 
 /// CID companions and directory of one cycle directory on disk.

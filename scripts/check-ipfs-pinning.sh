@@ -294,4 +294,39 @@ run_ok "2026-11-26T12:00:00Z"
 expect_json "$scratch/work/manifest.json" ".entries[] | select(.file == \"vfr_sectional.pmtiles\") | .url == \"ipfs://$directory/vfr_sectional.pmtiles\"" \
     "without a verified gateway an IPFS-only archive is listed by content address"
 
+# --- Product names on IPNS -----------------------------------------------------------------
+# One name per authority, published from the first manifest that lists it, republished only
+# when that authority's manifest changed, never under a key the operator did not create.
+start_provider
+curl -fsS -X POST "$base/api/v0/key/gen?arg=flightbag-faa_nasr" >/dev/null
+curl -fsS -X POST "$base/api/v0/key/gen?arg=flightbag-faa_vfr_terminal" >/dev/null
+ipns_entry() { jq -n --arg a "$1" --arg f "$2" --arg s "$3" '{authority: $a, file: $f, sha256_hex: $s}'; }
+jq -n --argjson a "$(ipns_entry faa_nasr airspace.pmtiles 1)" --argjson b "$(ipns_entry faa_cifp cifp.bin 2)" \
+    '{schema_version: 2, disclaimer: "test", ipfs: null, entries: [$a, $b]}' >"$scratch/primary.json"
+jq -n --argjson a "$(ipns_entry faa_nasr stale.pmtiles 9)" --argjson b "$(ipns_entry faa_vfr_terminal tac.pmtiles 3)" \
+    '{schema_version: 2, disclaimer: "test", ipfs: null, entries: [$a, $b]}' >"$scratch/fallback.json"
+ipns_run() {
+    env IPFS_KUBO_RPC_URL="$base" IPNS_STATE_DIR="$scratch/ipns-state" \
+        "$root/scripts/ipns-publish.sh" "$scratch/primary.json" "$scratch/fallback.json" >"$scratch/names.json" 2>"$scratch/run.log" \
+        || { cat "$scratch/run.log" >&2; fail "ipns-publish.sh exited non-zero"; }
+}
+ipns_run
+expect_calls '^kubo name ' 2 "each authority with a key is published once"
+expect_calls '^kubo name flightbag-faa_cifp ' 0 "an authority without an operator key is never published"
+expect_json "$scratch/names.json" 'keys == ["faa_nasr", "faa_vfr_terminal"] and (.faa_nasr | startswith("k51"))' "names are reported per authority"
+grep -q 'lifetime=8760h ttl=1h' "$provider/log" || fail "records carry the long lifetime and a short TTL"
+nasr_cid="$(cat "$scratch/ipns-state/faa_nasr.cid")"
+curl -fsS "$base/ipfs/$nasr_cid" >"$scratch/nasr-product.json" || fail "the published product manifest must be pinned"
+expect_json "$scratch/nasr-product.json" '[.entries[].file] == ["airspace.pmtiles"] and .schema_version == 2' \
+    "the first manifest listing an authority supplies all of its entries"
+forget_calls
+ipns_run
+expect_calls '^kubo name ' 0 "an unchanged product manifest is not published again"
+jq '.entries[0].sha256_hex = "changed"' "$scratch/primary.json" >"$scratch/primary.next" && mv "$scratch/primary.next" "$scratch/primary.json"
+forget_calls
+ipns_run
+expect_calls '^kubo name flightbag-faa_nasr ' 1 "a changed product manifest is published again"
+expect_calls '^kubo name flightbag-faa_vfr_terminal ' 0 "other products are left alone"
+expect_calls "^kubo unpin flightbag-ipns/faa_nasr $nasr_cid" 1 "the replaced product manifest is unpinned"
+
 echo "ipfs-pinning checks passed"
