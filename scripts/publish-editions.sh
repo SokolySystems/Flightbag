@@ -229,7 +229,7 @@ backfill_cid_record() {
 # derives the rolling manifest and the index from them, so the result reflects what is
 # actually published rather than what this run happened to build.
 collect_published_manifests() {
-  local plan="$1" tag date assets product dir floor manifest record artifact
+  local plan="$1" tag date assets product dir floor manifest record artifact chart_set
   mkdir -p "$WORK/cycles"
   find "$WORK/cycles" -mindepth 1 -delete
   floor="$(jq -r '[.[] | objects | .current.effective_date] | min' <<<"$plan")"
@@ -269,11 +269,40 @@ collect_published_manifests() {
         find "$dir" -name "$manifest" -delete
       fi
     done
+    for chart_set in $CHART_SETS; do
+      collect_chart_set "$plan" "$chart_set" "$tag" "$dir" "$assets"
+    done
     find "$dir" -name '*.cid.json' -empty -delete
     if has_line "$assets" "$IPFS_PIN_RECORD"; then
       "$GH" release download "$tag" -p "$IPFS_PIN_RECORD" -D "$dir" --clobber >/dev/null
     fi
   done < <("$GH" release list --limit 200 --json tagName --jq '.[].tagName' | sort)
+}
+
+# Lists the sheets of chart set `set` from Release `tag` in `dir`: every sheet companion is
+# fetched (the cycle directory links them all), and the sheet manifests only when the set's
+# marker shows the upload completed and the set's edition can still be effective. A sheet
+# whose companion describes other bytes than its manifest is not listed.
+collect_chart_set() {
+  local plan="$1" chart_set="$2" tag="$3" dir="$4" assets="$5" date="${3#airac-}"
+  local authority prefix name artifact
+  authority="$(chart_set_authority "$chart_set")"
+  prefix="$(chart_set_prefix "$chart_set")"
+  if grep -q "^${prefix}.*\.cid\.json\$" <<<"$assets"; then
+    "$GH" release download "$tag" -p "${prefix}*.cid.json" -D "$dir" --clobber >/dev/null
+  fi
+  [[ "$date" < "$(jq -r --arg g "$(chart_set_cycle_grid "$chart_set")" '.[$g].current.effective_date' <<<"$plan")" ]] && return 0
+  has_line "$assets" "$(chart_set_marker "$chart_set")" || return 0
+  "$GH" release download "$tag" -p "chart_${authority}.*.json" -D "$dir" --clobber >/dev/null || return 0
+  for name in "$dir"/chart_"$authority".*.json; do
+    [ -f "$name" ] || continue
+    artifact="$(jq -r '.chart_pmtiles.file' "$name")"
+    if [ "$(jq -r '.sha256_hex' "$dir/$artifact.cid.json" 2>/dev/null || true)" \
+      != "$(jq -r '.chart_pmtiles.sha256_hex' "$name")" ]; then
+      warn "$chart_set $date: $artifact.cid.json does not describe the sheet of $(basename "$name"); not listed"
+      rm -f "$name"
+    fi
+  done
 }
 
 publish_rolling_manifest() {

@@ -65,7 +65,10 @@ pub struct PublishedChartManifest {
     pub upstream_url: String,
     /// Canonical SHA-256 hex digest of the harvested upstream tile set.
     pub upstream_sha256_hex: String,
-    /// Compiled raster `.pmtiles` artifact metadata.
+    /// Where the artifact is published; `None` is a [`ArtifactStorage::Release`] asset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage: Option<ArtifactStorage>,
+    /// Compiled chart artifact metadata (a `.pmtiles` archive or one `chartpack` sheet).
     pub chart_pmtiles: PublishedArtifactRecord,
 }
 
@@ -234,6 +237,7 @@ pub fn write_chart_manifest(
         effective_until_utc: cycle.effective_until_utc.clone(),
         upstream_url: series.edition_bundle_url(&cycle.faa_folder_date),
         upstream_sha256_hex: stats.upstream_sha256_hex.clone(),
+        storage: None,
         chart_pmtiles: PublishedArtifactRecord {
             file: stats.file.clone(),
             size_bytes: stats.size_bytes,
@@ -544,7 +548,7 @@ pub fn build_rolling_manifest(
                 min_zoom: chart.chart_pmtiles.min_zoom,
                 max_zoom: chart.chart_pmtiles.max_zoom,
                 bounds: chart.chart_pmtiles.bounds,
-                storage: ArtifactStorage::Release,
+                storage: chart.storage.unwrap_or_default(),
                 ipfs_cid: None,
                 mirror_urls: Vec::new(),
             });

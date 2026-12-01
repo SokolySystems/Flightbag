@@ -2,6 +2,7 @@
 //! and CIFP (`FAACIFP18`) editions, 56-day FAA Visual/Enroute raster chart `PMTiles`, and
 //! rolling SHA-256 manifests.
 
+mod chartset;
 mod index;
 mod ipfs;
 
@@ -54,6 +55,7 @@ Usage:
   flightbag build-cifp --out-dir <DIR> [--cycle <current|upcoming|YYYY-MM-DD>] [--cache-dir <DIR>] [--zip-path <FILE>] [--bbox <min_lon,min_lat,max_lon,max_lat>] [--skip-qa-floors]
   flightbag build-dtpp --out-dir <DIR> [--cycle <current|upcoming|YYYY-MM-DD>] [--cache-dir <DIR>] [--metafile-path <FILE>] [--airports <CSV>] [--threads <N>] [--skip-qa-floors]
   flightbag build-charts --out-dir <DIR> [--series <vfr-all|vfr-sectional|vfr-terminal|ifr-low|ifr-high|all>] [--cycle <current|upcoming|YYYY-MM-DD>] [--cache-dir <DIR>] [--bbox <min_lon,min_lat,max_lon,max_lat>] [--max-zoom <Z>] [--threads <N>]
+  flightbag chart-set --catalogue <FILE> --cycle <YYYY-MM-DD> --authority <SLUG> --file-prefix <PREFIX> --upstream-url <URL> --upstream-sha256 <HEX> --out-dir <CYCLE_DIR>
   flightbag manifest --cycles-dir <DIR> --url-template <TEMPLATE> --out <FILE> [--ipfs-gateway <URL>] [--ipfs-only <FILE>]...
   flightbag ipfs-cid [--write] <FILE>...
   flightbag ipfs-dir --cycle-dir <DIR> [--block-out <FILE>]
@@ -67,6 +69,7 @@ enum Command {
     Plan {
         now: Option<String>,
     },
+    ChartSet(chartset::ChartSetArgs),
     Index(index::IndexArgs),
     IpfsCid(ipfs::IpfsCidArgs),
     IpfsDir(ipfs::IpfsDirArgs),
@@ -188,6 +191,7 @@ fn run() -> Result<(), CliError> {
             Ok(())
         }
         Command::Plan { now } => run_plan(now.as_deref()),
+        Command::ChartSet(args) => chartset::run_chart_set(&args),
         Command::Index(args) => index::run_index(&args, now_utc()),
         Command::IpfsCid(args) => ipfs::run_ipfs_cid(&args),
         Command::IpfsDir(args) => ipfs::run_ipfs_dir(&args),
@@ -921,6 +925,7 @@ fn parse_args(args: &[String]) -> Result<Command, CliError> {
     match sub {
         "-h" | "--help" | "help" => Ok(Command::Help),
         "plan" => parse_plan(args),
+        "chart-set" => chartset::parse_chart_set(args),
         "index" => index::parse_index_cmd(args),
         "ipfs-cid" => ipfs::parse_ipfs_cid(args),
         "ipfs-dir" => ipfs::parse_ipfs_dir(args),

@@ -13,6 +13,10 @@ cd "$root"
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 
+sha256_of() {
+    if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
+}
+
 fail() {
     echo "FAIL: $*" >&2
     exit 1
@@ -139,5 +143,34 @@ if run_publisher "2026-11-24T04:00:00Z" SITE_MAX_TOTAL_BYTES=64; then
     fail "an oversized site must fail the run before deployment"
 fi
 if grep -qx 'deploy=true' "$scratch/output"; then fail "an oversized site must not be marked for deployment"; fi
+
+# A chart set published by an operator is listed sheet by sheet, from Release assets that never
+# reach the static site, and only once its marker shows the whole set was uploaded.
+reset_world
+split="$scratch/split"
+mkdir -p "$split"
+sheets='[]'
+for sheet in new-york point-barrow; do
+    printf 'MLCHART1 %s' "$sheet" >"$split/$sheet.chartpack"
+    sheets="$(jq --arg id "$sheet" --arg sha "$(sha256_of "$split/$sheet.chartpack")" \
+        --argjson n "$(wc -c <"$split/$sheet.chartpack" | tr -d ' ')" \
+        '. + [{id: $id, name: $id, file: "\($id).chartpack", bytes: $n, sha256: $sha, bounds_deg: [-80, 40, -70, 45], max_zoom: 12}]' <<<"$sheets")"
+done
+jq -n --argjson s "$sheets" '{format: "chartpack-catalogue", version: 1, sheets: $s}' >"$split/catalogue.json"
+jq -n '{effective_date: "2026-10-29", upstream_url: "https://upstream.invalid/Sectional.zip", upstream_sha256: ("0" * 64)}' \
+    >"$scratch/provenance.json"
+mkdir -p "$FAKE_GH_ROOT/airac-2026-10-29"
+env FLIGHTBAG_BIN="$real_bin" GH_BIN="$scratch/gh.sh" WORK_DIR="$scratch/sets" RELEASE_UPLOAD=true \
+    "$root/scripts/publish-chart-set.sh" vfr_sectional_chartpack "$split" "$scratch/provenance.json" \
+    >"$scratch/set.log" 2>&1 || { cat "$scratch/set.log" >&2; fail "publishing a chart set failed"; }
+[ -f "$FAKE_GH_ROOT/airac-2026-10-29/sectional-point-barrow.chartpack.cid.json" ] || fail "sheets must reach the Release with their CIDs"
+[ -f "$FAKE_GH_ROOT/airac-2026-10-29/vfr_sectional_chartpack.upstream.json" ] || fail "the set marker must be uploaded"
+run_publisher "2026-11-24T04:00:00Z" || fail "chart-set run exited non-zero"
+expect_json "$site/manifest.json" '[.entries[] | select(.authority == "faa_vfr_sectional_chartpack")] | length == 2' "both sheets must be listed"
+expect_json "$site/manifest.json" '[.entries[] | select(.authority == "faa_vfr_sectional_chartpack") | select(.storage == "release_only" and (.ipfs_cid | startswith("baf")) and .url == "https://github.com/example/flightbag/releases/download/airac-2026-10-29/\(.file)")] | length == 2' "sheets are Release assets with CIDs"
+[ ! -e "$site/cycles/2026-10-29/sectional-new-york.chartpack" ] || fail "chart-set sheets must stay off the static site"
+rm "$FAKE_GH_ROOT/airac-2026-10-29/vfr_sectional_chartpack.upstream.json"
+run_publisher "2026-11-24T05:00:00Z" FORCE_DEPLOY=true || fail "unmarked chart-set run exited non-zero"
+expect_json "$site/manifest.json" '[.entries[] | select(.authority == "faa_vfr_sectional_chartpack")] | length == 0' "a set without its marker must not be listed"
 
 echo "publish-editions checks passed"

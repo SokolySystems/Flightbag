@@ -77,3 +77,37 @@ product_cycle_grid() {
 product_marker() { echo "$1.upstream.json"; }
 
 product_cid_record() { echo "$(product_artifact "$1").cid.json"; }
+
+# --- Chart sets ----------------------------------------------------------------------------
+# A series published sheet by sheet: `chartpack-build --split-dir` writes one pack per sheet
+# and `flightbag chart-set` lays them out as cycle artifacts, each with its `.sha256`, its
+# `.cid.json` and a `chart_<authority>.<sheet>.json` manifest (storage `release_only`: Release
+# assets kept off the static site). An operator builds and uploads a set
+# (`scripts/publish-chart-set.sh`); the set's marker is uploaded last, so its presence means
+# every sheet of the set is on the Release, and only then are the sheets listed.
+
+CHART_SETS="vfr_sectional_chartpack"
+
+chart_set_authority() {
+  case "$1" in
+    vfr_sectional_chartpack) echo "faa_vfr_sectional_chartpack" ;;
+    *) return 1 ;;
+  esac
+}
+
+# Keeps the sheet files of a set apart from every other artifact of the flat cycle directory.
+chart_set_prefix() {
+  case "$1" in
+    vfr_sectional_chartpack) echo "sectional-" ;;
+    *) return 1 ;;
+  esac
+}
+
+chart_set_cycle_grid() {
+  case "$1" in
+    vfr_sectional_chartpack) echo "faa_charts_56_day" ;;
+    *) return 1 ;;
+  esac
+}
+
+chart_set_marker() { echo "$1.upstream.json"; }
