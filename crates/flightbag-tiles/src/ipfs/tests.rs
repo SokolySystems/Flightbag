@@ -81,6 +81,7 @@ fn options(gateway: Option<&str>) -> IpfsOptions {
     IpfsOptions {
         gateway: gateway.map(str::to_owned),
         ipfs_only_files: vec!["vfr_sectional.pmtiles".to_owned()],
+        ..IpfsOptions::default()
     }
 }
 

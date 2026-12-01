@@ -54,7 +54,7 @@ Usage:
   flightbag build-cifp --out-dir <DIR> [--cycle <current|upcoming|YYYY-MM-DD>] [--cache-dir <DIR>] [--zip-path <FILE>] [--bbox <min_lon,min_lat,max_lon,max_lat>] [--skip-qa-floors]
   flightbag build-dtpp --out-dir <DIR> [--cycle <current|upcoming|YYYY-MM-DD>] [--cache-dir <DIR>] [--metafile-path <FILE>] [--airports <CSV>] [--threads <N>] [--skip-qa-floors]
   flightbag build-charts --out-dir <DIR> [--series <vfr-all|vfr-sectional|vfr-terminal|ifr-low|ifr-high|all>] [--cycle <current|upcoming|YYYY-MM-DD>] [--cache-dir <DIR>] [--bbox <min_lon,min_lat,max_lon,max_lat>] [--max-zoom <Z>] [--threads <N>]
-  flightbag manifest --cycles-dir <DIR> --url-template <TEMPLATE> --out <FILE> [--ipfs-gateway <URL>] [--ipfs-only <FILE>]...
+  flightbag manifest --cycles-dir <DIR> --url-template <TEMPLATE> --out <FILE> [--ipfs-gateway <URL>] [--ipfs-only <FILE>]... [--ipns-names <FILE>]
   flightbag ipfs-cid [--write] <FILE>...
   flightbag ipfs-dir --cycle-dir <DIR> [--block-out <FILE>]
   flightbag index --manifest <FILE> --out <FILE> [--now <YYYY-MM-DDTHH:MM:SSZ>] [--site-max-bytes <N>]
@@ -1464,6 +1464,16 @@ fn parse_manifest_cmd(args: &[String]) -> Result<Command, CliError> {
                 ipfs.gateway = Some(val.clone());
                 idx += 2;
             }
+            "--ipns-names" => {
+                let val = args
+                    .get(idx + 1)
+                    .ok_or_else(|| CliError::Usage("missing value for --ipns-names".into()))?;
+                let text = fs::read_to_string(val)
+                    .map_err(|e| CliError::Usage(format!("--ipns-names {val}: {e}")))?;
+                ipfs.ipns_names = serde_json::from_str(&text)
+                    .map_err(|e| CliError::Usage(format!("--ipns-names {val}: {e}")))?;
+                idx += 2;
+            }
             "--ipfs-only" => {
                 let val = args
                     .get(idx + 1)
@@ -1816,6 +1826,7 @@ mod tests {
                 ipfs: IpfsOptions {
                     gateway: Some("https://gateway.invalid".into()),
                     ipfs_only_files: vec!["vfr_sectional.pmtiles".into()],
+                    ..IpfsOptions::default()
                 },
                 out_path: PathBuf::from("dist/manifest.json"),
             })
