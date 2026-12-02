@@ -62,10 +62,34 @@ run_terrain() {
         case "$a" in *=*) settings+=("$a") ;; *) args+=("$a") ;; esac
     done
     : >"$FAKE_LOG"
+    : >"$scratch/run.log"
+    # `build` and `seed` run as the workflow runs them with one shard: the shard, then the
+    # fan-in job, which runs even when the shard failed.
+    case "${args[0]}" in
+        build | seed)
+            local shard=0
+            terrain_step "${args[@]}" || shard=1
+            terrain_step "finish-${args[0]}" "${args[@]:1}" || return 1
+            return "$shard"
+            ;;
+        *) terrain_step "${args[@]}" ;;
+    esac
+}
+# run_shard <command> <date> [K=V...]: one command alone, as one matrix job runs it.
+run_shard() {
+    local settings=() args=()
+    for a in "$@"; do
+        case "$a" in *=*) settings+=("$a") ;; *) args+=("$a") ;; esac
+    done
+    : >"$FAKE_LOG"
+    : >"$scratch/run.log"
+    terrain_step "${args[@]}"
+}
+terrain_step() {
     env FLIGHTBAG_BIN="$real_bin" GH_BIN="$scratch/gh.sh" REPO_SLUG="example/flightbag" \
         WORK_DIR="$scratch/terrain-work" TERRAIN_SOURCE_URL="$planet" \
         TERRAIN_ATTRIBUTION_URL="file://$scratch/attribution.json" \
-        ${settings[@]+"${settings[@]}"} "$root/scripts/publish-terrain.sh" "${args[@]}" >"$scratch/run.log" 2>&1
+        ${settings[@]+"${settings[@]}"} "$root/scripts/publish-terrain.sh" "$@" >>"$scratch/run.log" 2>&1
 }
 rm -rf "$FAKE_GH_ROOT"
 mkdir -p "$FAKE_GH_ROOT"
@@ -270,6 +294,100 @@ grep -q '^upload' "$FAKE_LOG" && { cat "$FAKE_LOG" >&2; fail "a seed of a pinned
 grep -q 'bafy-new-import' "$provider/log" && { cat "$provider/log" >&2; fail "a newer edition's pins must never be removed"; }
 rm -rf "$FAKE_GH_ROOT/terrain-2027-03-01"
 
+# --- 8b. Shards: each runner copies and pushes only its packs; the fan-in writes the markers --
+# shard_of <plan> <k> <n>: the slugs shard k of n owns.
+shard_of() { (source "$root/scripts/terrain.sh" && terrain_shard_slugs "$@"); }
+# Shards partition every plan exactly, and differ by less than its largest pack.
+jq -n '{packs: [range(125) | {slug: "p\(.)", tile_bytes: ((. * 7919) % 1546776171 + 1000)}]}' >"$scratch/plan-big.json"
+for plan in "$scratch/plan-big.json" "$scratch/terrain-work/terrain/plan.json"; do
+    for n in 1 2 3 8; do
+        : >"$scratch/shards"
+        for k in $(seq 0 $((n - 1))); do
+            shard_of "$plan" "$k" "$n" | jq -R --argjson k "$k" '{k: $k, slug: .}' >>"$scratch/shards"
+        done
+        jq -s --slurpfile plan "$plan" '(map(.slug) | sort) == ($plan[0].packs | map(.slug) | sort)' "$scratch/shards" \
+            | grep -qx true || fail "the $n shards of $(basename "$plan") must hold every pack exactly once"
+        jq -s --slurpfile plan "$plan" '($plan[0].packs | map({(.slug): .tile_bytes}) | add) as $b
+            | (group_by(.k) | map(map($b[.slug]) | add)) as $sums
+            | (length > 0) and ($sums | length) == ([.[].k] | unique | length)
+            and ($sums | max) - ($sums | min) <= ($plan[0].packs | map(.tile_bytes) | max)' "$scratch/shards" \
+            | grep -qx true || fail "the $n shards of $(basename "$plan") must differ by less than one pack"
+    done
+done
+# Largest first, each to the lightest shard: these packs split into equal shards of bytes.
+jq -n '{packs: ([900, 500, 400, 300, 200, 200, 100, 100, 100, 100, 50, 50] | to_entries
+    | map({slug: "q\(.key)", tile_bytes: .value}))}' >"$scratch/plan-skew.json"
+for n in 2 3; do
+    sums="$(for k in $(seq 0 $((n - 1))); do
+        shard_of "$scratch/plan-skew.json" "$k" "$n" | jq -R . | jq -s --slurpfile plan "$scratch/plan-skew.json" \
+            '. as $mine | [$plan[0].packs[] | select(.slug as $s | $mine | index($s)) | .tile_bytes] | add'
+    done | sort -u)"
+    [ "$sums" = "$((3000 / n))" ] || fail "$n shards of the skewed plan must hold equal bytes, not $(echo $sums)"
+done
+if run_shard TERRAIN_SHARD=2 TERRAIN_SHARDS=2 pending; then
+    fail "a shard number past the shard count must be refused"
+fi
+
+# Two shards rebuild the edition from scratch: neither writes a marker, the fan-in does.
+cp -R "$rel" "$scratch/whole"
+rm -rf "$rel"
+shard_plan="$scratch/terrain-work/terrain/plan.json"
+cp "$shard_plan" "$scratch/shard-plan.json"
+run_shard TERRAIN_PLAN="$scratch/shard-plan.json" open 2026-09-11 || { show; fail "opening the edition failed"; }
+grep -qx 'create terrain-2026-09-11' "$FAKE_LOG" || { cat "$FAKE_LOG" >&2; fail "open must create the edition's Release"; }
+for k in 0 1; do
+    run_shard TERRAIN_PLAN="$scratch/shard-plan.json" TERRAIN_SHARD="$k" TERRAIN_SHARDS=2 build 2026-09-11 \
+        || { show; fail "shard $k of the build failed"; }
+    grep -Eq 'terrain-edition.json|^create|terrain-plan.json' "$FAKE_LOG" \
+        && { cat "$FAKE_LOG" >&2; fail "a build shard must write neither the Release, its plan nor the edition marker"; }
+    shard_of "$scratch/shard-plan.json" "$k" 2 | sed 's/.*/terrain.&.json/' | sort >"$scratch/want"
+    sed -n 's/^upload terrain-2026-09-11 \(terrain\.[^ ]*\.json\).*/\1/p' "$FAKE_LOG" | sort >"$scratch/got"
+    cmp -s "$scratch/want" "$scratch/got" || { cat "$FAKE_LOG" >&2; fail "build shard $k must upload exactly its own packs"; }
+    if [ "$k" = 0 ]; then
+        run_shard TERRAIN_PLAN="$scratch/shard-plan.json" finish-build 2026-09-11 || { show; fail "an early fan-in must end cleanly"; }
+        [ -e "$rel/terrain-edition.json" ] && fail "the fan-in must not complete an edition while a shard's packs are missing"
+    fi
+done
+run_shard TERRAIN_PLAN="$scratch/shard-plan.json" finish-build 2026-09-11 || { show; fail "the build fan-in failed"; }
+cmp -s "$rel/terrain-edition.json" "$scratch/whole/terrain-edition.json" \
+    || fail "sharded and single-runner builds must complete the same edition"
+
+# Two seed shards push only their own packs and leave the pinned marker to the fan-in.
+for f in "${packs[@]}"; do
+    cid="$(jq -r --arg f "$f" '.files[] | select(.file == $f) | .ipfs_cid' "$rel/terrain-edition.json")"
+    curl -fsS -H "Authorization: Bearer test-token" "$psa/pins?cid=$cid&limit=100" | jq -r '.results[].requestid' \
+        | while IFS= read -r id; do curl -fsS -X DELETE -H "Authorization: Bearer test-token" "$psa/pins/$id"; done
+done
+for k in 0 1; do
+    : >"$scratch/downloads"
+    run_shard "${seed_env[@]}" TERRAIN_PLAN="$scratch/shard-plan.json" TERRAIN_SHARD="$k" TERRAIN_SHARDS=2 \
+        FAKE_DOWNLOAD_LOG="$scratch/downloads" seed 2026-09-11 || { show; fail "shard $k of the seed failed"; }
+    grep -q 'terrain-pinned.json' "$FAKE_LOG" && { cat "$FAKE_LOG" >&2; fail "a seed shard must never write the pinned marker"; }
+    shard_of "$scratch/shard-plan.json" "$k" 2 | jq -R . | jq -s . >"$scratch/mine.json"
+    jq -r --slurpfile m "$scratch/mine.json" '.files[] | select(.slug as $s | $m[0] | index($s)) | .file' \
+        "$rel/terrain-edition.json" | sort >"$scratch/want"
+    grep -o 'dem-[^ ]*\.pmtiles' "$scratch/downloads" | sort -u >"$scratch/got"
+    cmp -s "$scratch/want" "$scratch/got" || { cat "$scratch/downloads" >&2; fail "seed shard $k must push exactly its own packs"; }
+done
+run_shard "${seed_env[@]}" finish-seed 2026-09-11 || { show; fail "the seed fan-in failed"; }
+cmp -s "$rel/terrain-pinned.json" "$scratch/whole/terrain-pinned.json" \
+    || fail "the seed fan-in must mark the edition pinned once every shard's packs are held"
+rm -rf "$scratch/whole"
+
+# The workflow fans out over the plan's shards and in through one job per marker.
+[ "$(grep -c 'shard: ${{ fromJSON(needs.plan.outputs.shards) }}' "$workflow")" = 2 ] \
+    || fail "the build and the seed must each run as a matrix over the plan's shards"
+[ "$(grep -c 'fail-fast: false' "$workflow")" = 2 ] || fail "a failing shard must not cancel the others"
+[ "$(grep -c 'publish-terrain.sh finish-build' "$workflow")" = 1 ] || fail "one job alone writes the edition marker"
+[ "$(grep -c 'publish-terrain.sh finish-seed' "$workflow")" = 1 ] || fail "one job alone writes the pinned marker"
+for job in build-finish seed-finish; do
+    sed -n "/^  $job:/,/^  [a-z-]*:\$/p" "$workflow" | grep -q "if: \${{ !cancelled()" \
+        || fail "the $job fan-in must run after a failed shard too"
+done
+grep -q 'TERRAIN_PLAN="$RUNNER_TEMP/plan/plan.json"' "$workflow" || fail "shards must split the plan job's plan"
+sed -n '/^  plan:/,/^  [a-z-]*:$/p' "$workflow" | grep -q 'publish-terrain.sh open "$EDITION"' \
+    || fail "the plan job must open the Release before the shards start"
+
 # --- 9. The edition publisher lists exactly the newest complete, pinned edition -------------
 collect() {
     rm -rf "$scratch/collected" "$scratch/cycles"
@@ -319,7 +437,8 @@ run_terrain NOW_UTC=2026-12-01T00:00:00Z alarm || { show; fail "the alarm must s
 run_terrain pending || { show; fail "pending failed"; }
 grep -qx 'edition=' "$scratch/run.log" || { show; fail "a pinned edition is not pending"; }
 grep -qx 'seed=2026-09-11' "$scratch/run.log" || { show; fail "a pinned edition is still seeded, for retention"; }
-grep -q "needs.build.result != 'failure'" "$workflow" || fail "the seed must also run when nothing is pending"
+sed -n '/^  seed-finish:/,/^  [a-z-]*:$/p' "$workflow" | grep -q "if: \${{ !cancelled() && needs.plan.result == 'success' }}" \
+    || fail "the seed fan-in must also run when nothing is pending, for retention"
 
 # --- 11. A full publisher run lists the edition, and IPNS signing is unaffected --------------
 held="$scratch/terrain-release"
