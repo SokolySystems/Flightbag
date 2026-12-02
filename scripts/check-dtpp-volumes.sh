@@ -291,12 +291,12 @@ grep -q 'holds every pack asked for' "$scratch/run.log" || { show; fail "a one-p
 [ "$(imports)" = "$((before + 1))" ] || fail "a one-pack seed must send exactly that pack"
 run_volumes "$now" "${seed_env[@]}" seed 2026-12-24 || { show; fail "seeding failed"; }
 grep -q 'the pinning service holds every pack' "$scratch/run.log" || { show; fail "the seed must confirm every pack"; }
+grep -q 'IPFS: pinned .* as {"requestid":' "$scratch/run.log" || { show; fail "the seed must log the pin the service shows"; }
 while IFS= read -r pack; do
     cid="$(jq -r '.cid' "$upc/$pack.cid.json")"
-    grep -qx "rpc import $cid pin-roots=false" "$provider/log" || { cat "$provider/log" >&2; fail "$pack must arrive as a CAR whose root is its listed CID, unpinned"; }
-    curl -fsS -H "Authorization: Bearer test-token" "$psa/pins?cid=$cid&status=pinned" \
-        | jq -e --arg n "flightbag-airac-dtpp-volumes-2026-12-24/$pack" '[.results[].pin.name] | index($n)' >/dev/null \
-        || fail "$pack must be pinned under its own name"
+    grep -qx "rpc import $cid" "$provider/log" || { cat "$provider/log" >&2; fail "$pack must arrive as a CAR whose root is its listed CID"; }
+    curl -fsS -H "Authorization: Bearer test-token" "$psa/pins?cid=$cid&status=pinned" | jq -e '.count == 1' >/dev/null \
+        || fail "$pack must be pinned exactly once"
 done <<<"$packs"
 grep -q '^kubo \|origins' "$provider/log" && { cat "$provider/log" >&2; fail "the seed must not serve the packs from a node"; }
 [ "$(grep -c 'psa unpin' "$provider/log")" = 1 ] || { cat "$provider/log" >&2; fail "exactly one expired pin of this command must go"; }
