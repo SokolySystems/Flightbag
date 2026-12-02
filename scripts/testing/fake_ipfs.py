@@ -208,6 +208,9 @@ class Handler(BaseHTTPRequestHandler):
             # The service can only fetch what the node named in `origins` holds.
             if not wanted.get("origins") or not (knob("psa-remote-node") or wanted["cid"] in BLOCKS):
                 return self.reply(400, {"error": {"reason": "BAD_REQUEST"}})
+            # Filebase refuses a second pin under a name already in the bucket.
+            if any(p["pin"].get("name") == wanted.get("name") for p in PSA_PINS):
+                return self.reply(409, {"error": {"reason": "NAMING CONFLICT"}})
             pin = {"requestid": f"request-{len(PSA_PINS) + 1}", "status": "pinning", "pin": wanted}
             PSA_PINS.append(pin)
             record(f"psa pin {wanted['name']} {wanted['cid']}")
@@ -225,6 +228,13 @@ class Handler(BaseHTTPRequestHandler):
         pin = next((p for p in PSA_PINS if path == f"/pins/{p['requestid']}"), None)
         if pin is None:
             return self.reply(404, {"error": {"reason": "NOT_FOUND"}})
+        if self.command == "POST":
+            # Replace: the request moves to the new CID under the name it now carries.
+            wanted = json.loads(body)
+            old = pin["pin"]
+            pin["pin"], pin["status"] = wanted, "pinning"
+            record(f"psa replace {old['name']} {old['cid']} -> {wanted['name']} {wanted['cid']}")
+            return self.reply(202, shown(pin))
         if self.command == "DELETE":
             PSA_PINS.remove(pin)
             record(f"psa unpin {pin['pin']['name']} {pin['pin']['cid']}")

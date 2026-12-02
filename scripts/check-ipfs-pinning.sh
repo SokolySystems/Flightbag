@@ -300,9 +300,10 @@ expect_json "$scratch/work/manifest.json" ".entries[] | select(.file == \"vfr_se
 start_provider
 curl -fsS -X POST "$base/api/v0/key/gen?arg=flightbag-faa_nasr" >/dev/null
 curl -fsS -X POST "$base/api/v0/key/gen?arg=flightbag-faa_vfr_terminal" >/dev/null
-ipns_entry() { jq -n --arg a "$1" --arg f "$2" --arg s "$3" '{authority: $a, file: $f, sha256_hex: $s}'; }
+ipns_entry() { jq -n --arg a "$1" --arg f "$2" --arg s "$3" --arg d "${4:-2026-11-26}" '{authority: $a, file: $f, sha256_hex: $s, effective_date: $d}'; }
 jq -n --argjson a "$(ipns_entry faa_nasr airspace.pmtiles 1)" --argjson b "$(ipns_entry faa_cifp cifp.bin 2)" \
-    '{schema_version: 2, disclaimer: "test", ipfs: null, entries: [$a, $b]}' >"$scratch/primary.json"
+    --argjson c "$(ipns_entry faa_nasr airspace.pmtiles 4 2026-12-24)" \
+    '{schema_version: 2, disclaimer: "test", ipfs: null, entries: [$a, $b, $c]}' >"$scratch/primary.json"
 jq -n --argjson a "$(ipns_entry faa_nasr stale.pmtiles 9)" --argjson b "$(ipns_entry faa_vfr_terminal tac.pmtiles 3)" \
     '{schema_version: 2, disclaimer: "test", ipfs: null, entries: [$a, $b]}' >"$scratch/fallback.json"
 ipns_run() {
@@ -318,7 +319,7 @@ grep -q 'lifetime=8760h ttl=1h' "$provider/log" || fail "records carry the long 
 grep -Eq 'seq=[0-9]{10}$' "$provider/log" || fail "records are sequenced by the Unix time of the run"
 nasr_cid="$(cat "$scratch/ipns-state/faa_nasr.cid")"
 curl -fsS "$base/ipfs/$nasr_cid" >"$scratch/nasr-product.json" || fail "the published product manifest must be pinned"
-expect_json "$scratch/nasr-product.json" '[.entries[].file] == ["airspace.pmtiles"] and .schema_version == 2' \
+expect_json "$scratch/nasr-product.json" '[.entries[].file] == ["airspace.pmtiles", "airspace.pmtiles"] and .schema_version == 2' \
     "the first manifest listing an authority supplies all of its entries"
 forget_calls
 ipns_run
@@ -348,9 +349,11 @@ jq -cn '{cid: "bafyforeign", name: "someone-else", origins: ["/ip4/203.0.113.1/t
     | curl -fsS -X POST -H "Authorization: Bearer test-token" --data-binary @- "$base/psa/pins" >/dev/null
 forget_calls
 pin_names || { cat "$scratch/run.log" >&2; fail "ipns-pin-service.sh exited non-zero"; }
-expect_calls '^psa pin flightbag-ipns/' 4 "two product manifests and the files they list are pinned"
+expect_calls '^psa pin flightbag-ipns/' 5 "two product manifests and the files they list are pinned"
+expect_calls '^psa pin flightbag-ipns/faa_nasr/2026-12-24/airspace.pmtiles bafyfile4' 1 \
+    "each edition of a file is pinned under a name of its own"
 expect_calls "^psa pin flightbag-ipns/faa_nasr $(cat "$scratch/ipns-state/faa_nasr.cid")" 1 "the product manifest is pinned by its CID"
-expect_calls '^psa pin flightbag-ipns/faa_nasr/airspace.pmtiles bafyfilechanged' 1 "a listed file is pinned by its CID"
+expect_calls '^psa pin flightbag-ipns/faa_nasr/2026-11-26/airspace.pmtiles bafyfilechanged' 1 "a listed file is pinned by its CID"
 forget_calls
 pin_names || fail "a second run succeeds"
 expect_calls '^psa ' 0 "open requests are not repeated"
@@ -358,9 +361,19 @@ jq '.entries[0].ipfs_cid = "bafyfilenext"' "$scratch/primary.json" >"$scratch/pr
 ipns_run
 forget_calls
 pin_names || fail "a run after a new edition succeeds"
-expect_calls '^psa pin flightbag-ipns/faa_nasr/airspace.pmtiles bafyfilenext' 1 "the new file is pinned"
-expect_calls '^psa unpin flightbag-ipns/faa_nasr/airspace.pmtiles bafyfilechanged' 1 "the superseded file is unpinned"
-expect_calls '^psa unpin flightbag-ipns/faa_nasr bafk' 1 "the superseded product manifest is unpinned"
+expect_calls '^psa replace flightbag-ipns/faa_nasr/2026-11-26/airspace.pmtiles bafyfilechanged -> .* bafyfilenext$' 1 \
+    "a file's pin moves to its new CID under the same name"
+expect_calls '^psa replace flightbag-ipns/faa_nasr bafk.* -> flightbag-ipns/faa_nasr bafk' 1 \
+    "the product manifest's pin moves to its new CID"
+expect_calls '^psa unpin ' 0 "a replaced pin is not removed as well"
+expect_calls '^psa pin ' 0 "nothing is pinned twice under one name"
+expect_calls '^psa unpin someone-else' 0 "pins outside the prefix are left alone"
+jq '.entries |= map(select(.effective_date != "2026-12-24"))' "$scratch/primary.json" >"$scratch/primary.next" \
+    && mv "$scratch/primary.next" "$scratch/primary.json"
+ipns_run
+forget_calls
+pin_names || fail "a run after an edition expired succeeds"
+expect_calls '^psa unpin flightbag-ipns/faa_nasr/2026-12-24/airspace.pmtiles bafyfile4' 1 "an expired edition is unpinned"
 expect_calls '^psa unpin someone-else' 0 "pins outside the prefix are left alone"
 unknob psa-remote-node
 

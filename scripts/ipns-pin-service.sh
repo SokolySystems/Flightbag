@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Keeps a remote pinning service holding everything the product IPNS names point at: each
 # product manifest and every file it lists, pinned by CID under names that start with
-# `flightbag-ipns/`:
+# `flightbag-ipns/`. A service may require names unique per bucket, and a product lists the
+# same file name for each edition, so a file's pin name carries its effective date:
 #
 #   IPFS_KUBO_RPC_URL=… IPFS_PIN_SERVICE_URL=… IPFS_PIN_SERVICE_TOKEN=… \
 #     scripts/ipns-pin-service.sh <names.json> <state-dir>
@@ -42,39 +43,64 @@ while IFS= read -r authority; do
   cid="$(cat "$STATE/$authority.cid")"
   printf '%s\t%s\n' "$cid" "$PREFIX$authority"
   kubo "cat?arg=$cid" --max-time 60 \
-    | jq -r --arg p "$PREFIX$authority/" '.entries[] | select(.ipfs_cid) | [.ipfs_cid, $p + .file] | @tsv'
+    | jq -r --arg p "$PREFIX$authority/" \
+      '.entries[] | select(.ipfs_cid) | [.ipfs_cid, $p + (.effective_date // "undated") + "/" + .file] | @tsv'
 done < <(jq -r 'keys[]' "$NAMES") | sort -t $'\t' -k1,1 -u >"$work/wanted"
 
 psa GET "/pins?name=$PREFIX&match=partial&status=queued,pinning,pinned,failed&limit=1000" \
-  | jq -r '.results[] | [.pin.cid, .requestid, .status] | @tsv' >"$work/held"
+  | jq -r '.results[] | [.pin.cid, .requestid, .status, .pin.name] | @tsv' >"$work/held"
 origins="$(kubo id --max-time 30 | jq -c '[.Addresses[]? | select(test("/(127\\.0\\.0\\.1|::1)/") | not)] | .[:20]')"
+# Request IDs this run already deleted or replaced; the first line keeps the file non-empty, so
+# that awk can tell it from the held list.
+echo "-" >"$work/settled"
 
-held=0 requested=0 removed=0 failed=0
+# `request status` of the first held pin whose column $1 equals $2 and that this run has not
+# settled yet.
+held_by() {
+  awk -F'\t' -v col="$1" -v want="$2" 'NR == FNR { settled[$1]; next }
+    $col == want && !($2 in settled) { print $2, $3; exit }' "$work/settled" "$work/held"
+}
+pin_body() { jq -cn --arg cid "$1" --arg name "$2" --argjson origins "$origins" '{cid: $cid, name: $name, origins: $origins}'; }
+
+held=0 requested=0 replaced=0 removed=0 failed=0
 while IFS=$'\t' read -r cid name; do
-  read -r request status < <(awk -F'\t' -v c="$cid" '$1 == c {print $2, $3; exit}' "$work/held") || true
-  case "${status:-}" in
+  request="" status=""
+  read -r request status < <(held_by 1 "$cid") || true
+  case "$status" in
     queued | pinning | pinned)
       held=$((held + 1))
       continue
       ;;
-    failed) psa DELETE "/pins/$request" >/dev/null || true ;;
+    failed)
+      psa DELETE "/pins/$request" >/dev/null || true
+      echo "$request" >>"$work/settled"
+      ;;
   esac
-  if jq -cn --arg cid "$cid" --arg name "$name" --argjson origins "$origins" \
-    '{cid: $cid, name: $name, origins: $origins}' | psa POST /pins --data-binary @- >/dev/null; then
-    requested=$((requested + 1))
-  else
-    warn "pinning $name ($cid) was not accepted; the next run asks again"
-    failed=$((failed + 1))
-  fi
+  # A name the service already holds for another CID (the previous edition of this file, or
+  # of the product manifest) is moved to the new CID: a second pin under it is refused.
   request="" status=""
+  read -r request status < <(held_by 4 "$name") || true
+  if [ -n "$request" ]; then
+    if pin_body "$cid" "$name" | psa POST "/pins/$request" --data-binary @- >/dev/null; then
+      echo "$request" >>"$work/settled"
+      replaced=$((replaced + 1))
+      continue
+    fi
+  elif pin_body "$cid" "$name" | psa POST /pins --data-binary @- >/dev/null; then
+    requested=$((requested + 1))
+    continue
+  fi
+  warn "pinning $name ($cid) was not accepted; the next run asks again"
+  failed=$((failed + 1))
 done <"$work/wanted"
 
 while IFS=$'\t' read -r cid request _; do
   grep -q "^$cid"$'\t' "$work/wanted" && continue
+  grep -qx "$request" "$work/settled" && continue
   if psa DELETE "/pins/$request" >/dev/null; then
     removed=$((removed + 1))
   else
     warn "removing the pin of $cid failed; the next run tries again"
   fi
 done <"$work/held"
-log "pinning service: $held already held, $requested requested, $removed removed, $failed not accepted"
+log "pinning service: $held already held, $requested requested, $replaced replaced, $removed removed, $failed not accepted"
