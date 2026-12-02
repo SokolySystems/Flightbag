@@ -3,7 +3,7 @@
 # fetch from one waits forever. Sourced after `scripts/ipfs-pin.sh` (for `psa`, `log`, `warn`):
 #
 #   ipfs_car_export <file> <cid> <car>   writes the CAR of `file`, refusing a root other than `cid`
-#   ipfs_car_push <file> <cid> <name>    has the service hold `file` as `cid` under pin `name`
+#   ipfs_car_push <file> <cid>           has the service hold `file` as `cid`
 #
 # Environment:
 #   IPFS_BIN                 Kubo, used offline to build the CAR       (default ipfs)
@@ -32,14 +32,14 @@ ipfs_car_export() {
   rm -rf "$repo"
 }
 
-# Uploads `car` without pinning its root: the pin is the named request below, which is what
-# the service lists, reports `pinned` for, and lets retention remove by name.
+# Uploads `car` and pins its root: Filebase refuses `pin-roots=false` ("only imports CARs whose
+# roots it can retain"), so the import itself is the pin.
 ipfs_car_import() {
   local car="$1" status
   status="$(curl -sS -o "$car.response" -w '%{http_code}' -X POST \
     -H "Authorization: Bearer $IPFS_PIN_SERVICE_TOKEN" --max-time "$IPFS_PIN_TIMEOUT_S" \
     -F "file=@$car;type=application/vnd.ipld.car" \
-    "$IPFS_RPC_IMPORT_URL/api/v0/dag/import?pin-roots=false")" || status=000
+    "$IPFS_RPC_IMPORT_URL/api/v0/dag/import?pin-roots=true")" || status=000
   case "$status" in
     2??) return 0 ;;
     401 | 403)
@@ -51,42 +51,26 @@ ipfs_car_import() {
   return 1
 }
 
-# Requests a pin of `cid` named `name` and waits until the service reports it `pinned`. The
-# blocks are already in the service's store, so no origin is offered and none is needed.
-ipfs_car_request_pin() {
-  local cid="$1" name="$2" request deadline
-  request="$(psa GET "/pins?cid=$cid&name=$(jq -rn --arg n "$name" '$n|@uri')&status=queued,pinning,pinned&limit=1" \
-    | jq -c '.results[0] // empty')" || return 1
-  if [ -z "$request" ]; then
-    request="$(jq -cn --arg cid "$cid" --arg name "$name" '{cid: $cid, name: $name}' \
-      | psa POST /pins --data-binary @-)" || return 1
-  fi
+# Waits until the service lists `cid` as `pinned`, then logs the pin it shows, whose name decides
+# whether name-based retention can ever remove it.
+ipfs_car_await_pinned() {
+  local cid="$1" deadline pin
   deadline=$((SECONDS + IPFS_PIN_TIMEOUT_S))
-  while :; do
-    if [ "$(jq -r '.pin.cid' <<<"$request")" != "$cid" ]; then
-      warn "IPFS: the pinning service answered for $(jq -r '.pin.cid' <<<"$request"), not $cid"
-      return 1
-    fi
-    case "$(jq -r '.status' <<<"$request")" in
-      pinned) return 0 ;;
-      failed)
-        warn "IPFS: the pinning service failed to pin $name ($cid)"
-        return 1
-        ;;
-    esac
+  until psa_holds "$cid"; do
     if [ "$SECONDS" -ge "$deadline" ]; then
-      warn "IPFS: $name ($cid) is still $(jq -r '.status' <<<"$request") after the import"
+      warn "IPFS: $cid was imported but the pinning service does not list it as pinned"
       return 1
     fi
     sleep "$IPFS_PIN_POLL_S"
-    request="$(psa GET "/pins/$(jq -r '.requestid' <<<"$request")")" || return 1
   done
+  pin="$(psa GET "/pins?cid=$cid&status=pinned&limit=1" | jq -c '.results[0] | {requestid, name: .pin.name}')" || pin="?"
+  log "IPFS: pinned $cid as $pin"
 }
 
-# Returns 0 once the service holds `file` as `cid` under `name`, 3 when it refuses the token
-# (no later file can fare better), 1 on any other failure.
+# Returns 0 once the service holds `file` as `cid`, 3 when it refuses the token (no later file
+# can fare better), 1 on any other failure.
 ipfs_car_push() {
-  local file="$1" cid="$2" name="$3" car outcome=0
+  local file="$1" cid="$2" car outcome=0
   if psa_holds "$cid"; then
     log "IPFS: the pinning service already holds $(basename "$file") ($cid)"
     return 0
@@ -97,5 +81,5 @@ ipfs_car_push() {
   ipfs_car_import "$car" || outcome=$?
   rm -f "$car" "$car.response"
   [ "$outcome" -eq 0 ] || return "$outcome"
-  ipfs_car_request_pin "$cid" "$name"
+  ipfs_car_await_pinned "$cid"
 }

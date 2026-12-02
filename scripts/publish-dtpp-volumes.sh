@@ -263,8 +263,10 @@ build() {
   rm -rf "$dir"
 }
 
-# Names of the pins `seed` requests: its own, so its retention never touches pins made by the
-# edition publisher, the chart-set workflow or `ipns-pin-service.sh`.
+# Prefix of the pins this command requested by name, which its retention removes once expired;
+# it never touches pins made by the edition publisher, the chart-set workflow or
+# `ipns-pin-service.sh`. Pins made by a CAR import carry a name Filebase chooses (logged by
+# `ipfs_car_await_pinned`) and are not removed here.
 SEED_PIN_PREFIX="flightbag-airac-dtpp-volumes-"
 
 # Each pack is pushed to the pinning service as a CAR and pinned on its own, so a failure costs
@@ -294,7 +296,7 @@ seed() {
       failed=$((failed + 1))
     else
       outcome=0
-      ipfs_car_push "$dir/$file" "$cid" "$SEED_PIN_PREFIX$date/$file" || outcome=$?
+      ipfs_car_push "$dir/$file" "$cid" || outcome=$?
       [ "$outcome" -ne 3 ] || die "d-TPP volumes $date: the pinning service refused the token; nothing more is sent"
       [ "$outcome" -eq 0 ] || failed=$((failed + 1))
     fi
