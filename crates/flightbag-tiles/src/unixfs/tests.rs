@@ -1,6 +1,6 @@
 use super::*;
 
-/// Expected CIDs are what Kubo 0.40.1 prints for
+/// Expected CIDs are what Kubo prints for
 /// `ipfs add --only-hash --cid-version=1 --raw-leaves --chunker=size-<chunk>` over [`pattern`].
 fn pattern(len: usize) -> Vec<u8> {
     (0..len).map(|i| ((i * 31 + 7) % 251) as u8).collect()
