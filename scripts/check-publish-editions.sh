@@ -5,7 +5,9 @@
 #      upstream (probe/build), with the real `flightbag plan|manifest|index`, across the cases
 #      that decide what consumers see: first run, idle rerun, upstream re-post, both sides of
 #      the 09:01Z cutover, a new waypoints artifact format, a failing upcoming build, a missing
-#      effective edition, an upstream outage, dry-run, and the static-site size limit.
+#      effective edition, an upstream outage, dry-run, and the static-site size limit; and that
+#      no published edition is re-encoded from unchanged upstream input (re-post of the same
+#      bytes, new format, FORCE_REBUILD).
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -65,7 +67,7 @@ reset_world
 mkdir -p "$FAKE_GH_ROOT/airac-2026-10-29"
 echo legacy >"$FAKE_GH_ROOT/airac-2026-10-29/airspace.pmtiles"
 echo '{}' >"$FAKE_GH_ROOT/airac-2026-10-29/manifest.json"
-run_publisher "2026-11-24T04:00:00Z" || fail "first run exited non-zero"
+run_publisher "2026-11-24T04:00:00Z" || { cat "$scratch/run.log" >&2; fail "first run exited non-zero"; }
 expect_output 'deploy=true' "first run"
 expect_output 'required_failed=false' "first run"
 expect_log '^build ' 8 "first run must build all four products of both editions"
@@ -89,7 +91,33 @@ run_publisher "2026-11-24T07:00:00Z" || fail "idle run exited non-zero"
 expect_output 'deploy=false' "idle run"
 [ ! -s "$FAKE_LOG" ] || { cat "$FAKE_LOG" >&2; fail "idle run must not build or write a Release"; }
 
-# Upstream re-posts the pre-staged NASR edition: rebuild that edition only.
+# Upstream re-posts the pre-staged NASR edition with the same bytes: the rebuild must not
+# replace the published edition, only record the posting, so the next run is idle.
+upcoming_before="$(cat "$FAKE_GH_ROOT/airac-2026-11-26/airspace.pmtiles")"
+post nasr-2026-11-26.bytes "first posting"
+post nasr-2026-11-26 "same bytes, new Last-Modified"
+run_publisher "2026-11-24T09:00:00Z" || fail "same-bytes re-post run exited non-zero"
+expect_log '^build nasr 2026-11-26$' 1 "a re-post is rebuilt to compare its upstream input"
+expect_log '^upload airac-2026-11-26 airspace\.pmtiles' 0 "the same input must not replace the published edition"
+expect_log '^upload airac-2026-11-26 manifest\.json$' 0 "the same input must not replace the published manifest"
+expect_log '^upload airac-2026-11-26 nasr.upstream.json$' 1 "the re-post must be recorded"
+[ "$(cat "$FAKE_GH_ROOT/airac-2026-11-26/airspace.pmtiles")" = "$upcoming_before" ] || fail "the published bytes must stay"
+grep -q 'upstream input unchanged; keeping the published airspace.pmtiles' "$scratch/run.log" || { cat "$scratch/run.log" >&2; fail "keeping the edition must be logged"; }
+run_publisher "2026-11-24T09:30:00Z" || fail "idle run after a same-bytes re-post exited non-zero"
+expect_log '^build ' 0 "a recorded re-post must not rebuild again"
+
+# FORCE_REBUILD rebuilds every edition and replaces none whose upstream input is unchanged.
+assets_before="$(cd "$FAKE_GH_ROOT" && for f in airac-*/*.{pmtiles,bin}; do printf '%s %s\n' "$f" "$(sha256_of "$f")"; done)"
+run_publisher "2026-11-24T09:45:00Z" FORCE_REBUILD=true || fail "forced run exited non-zero"
+expect_log '^build ' 8 "FORCE_REBUILD must still build every edition"
+expect_log '^upload .*\.pmtiles$' 0 "FORCE_REBUILD must not replace an edition from unchanged input"
+expect_log '^upload .*\.bin$' 0 "FORCE_REBUILD must not replace an edition from unchanged input"
+[ "$(cd "$FAKE_GH_ROOT" && for f in airac-*/*.{pmtiles,bin}; do printf '%s %s\n' "$f" "$(sha256_of "$f")"; done)" = "$assets_before" ] \
+    || fail "FORCE_REBUILD changed published bytes"
+rm "$FAKE_UPSTREAM/nasr-2026-11-26.bytes"
+
+# Upstream re-posts the pre-staged NASR edition with new bytes: rebuild and replace that
+# edition only, warning that its CID changes.
 current_before="$(cat "$FAKE_GH_ROOT/airac-2026-10-29/airspace.pmtiles")"
 post nasr-2026-11-26 "second posting"
 run_publisher "2026-11-24T10:00:00Z" || fail "re-post run exited non-zero"
@@ -97,6 +125,8 @@ expect_log '^build ' 1 "a re-post must rebuild exactly one edition"
 expect_log '^build nasr 2026-11-26$' 1 "the re-posted edition must be the one rebuilt"
 [ "$(cat "$FAKE_GH_ROOT/airac-2026-10-29/airspace.pmtiles")" = "$current_before" ] || fail "re-post touched the effective edition"
 grep -q 'second posting' "$FAKE_GH_ROOT/airac-2026-11-26/airspace.pmtiles" || fail "re-posted edition was not replaced"
+grep -q '::warning::nasr 2026-11-26 (upcoming): upstream input changed .*its CID changes' "$scratch/run.log" \
+    || { cat "$scratch/run.log" >&2; fail "replacing a published edition must warn that its CID changes"; }
 expect_output 'deploy=true' "re-post run"
 deploy_if_staged
 
@@ -119,7 +149,8 @@ expect_output 'required_failed=false' "outage run"
 expect_log '^build ' 0 "an outage must not trigger a rebuild"
 
 # Waypoints editions recorded before their probe named an artifact format are rebuilt once,
-# through the re-post path, and no other product is touched.
+# through the re-post path, to record the format; from unchanged input their published bytes
+# stay, and no other product is touched.
 reset_world
 run_publisher "2026-11-24T04:00:00Z" FAKE_WAYPOINTS_FORMAT= || fail "pre-format run exited non-zero"
 deploy_if_staged
@@ -129,6 +160,7 @@ run_publisher "2026-11-24T05:00:00Z" || fail "format-upgrade run exited non-zero
 expect_log '^build ' 2 "a new waypoints format must rebuild exactly the two listed waypoints editions"
 expect_log '^build waypoints 2026-10-29$' 1 "the effective waypoints edition must be rebuilt"
 expect_log '^build waypoints 2026-11-26$' 1 "the pre-staged waypoints edition must be rebuilt"
+expect_log '^upload .*nasr_waypoints\.bin$' 0 "a new format must not re-encode a published edition"
 for date in 2026-10-29 2026-11-26; do
     expect_json "$FAKE_GH_ROOT/airac-$date/waypoints.upstream.json" '.artifact_format == "SIMWPT02"' "the rebuilt $date edition must record its format"
 done
