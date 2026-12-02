@@ -101,6 +101,15 @@ product_marker() { echo "$1.upstream.json"; }
 
 product_cid_record() { echo "$(product_artifact "$1").cid.json"; }
 
+# Whether `<artifact>.pinned.json` on <tag> names the CID of <record>, as the seed writes once the
+# pinning service holds it. A tile-service artifact listed before that has no provider at all.
+# Arguments: <tag> <asset list> <artifact> <record>; uses the caller's `$GH`, `$WORK`, `has_line`.
+ipfs_only_pinned() {
+  has_line "$2" "$3.pinned.json" || return 1
+  "$GH" release download "$1" -p "$3.pinned.json" -D "$WORK/pinned/$1" --clobber >/dev/null \
+    && jq -e --arg c "$(jq -r '.cid' "$4")" '.cids | index($c)' "$WORK/pinned/$1/$3.pinned.json" >/dev/null
+}
+
 # --- Chart sets ----------------------------------------------------------------------------
 # A series published sheet by sheet: `chartpack-build --split-dir` writes one pack per sheet
 # and `flightbag chart-set` lays them out as cycle artifacts, each with its `.sha256`, its

@@ -8,6 +8,7 @@ pub mod manifest;
 pub mod mvt;
 pub mod overview;
 pub mod pyramid;
+pub mod terrain;
 pub mod unixfs;
 pub mod window;
 
@@ -26,8 +27,9 @@ pub use ipfs::{
 };
 pub use manifest::{
     AIRSPACE_VFR_SECTIONAL_STYLE_JSON, PublishedChartManifest, RasterArchiveStats, RollingEntry,
-    RollingManifest, build_raster_chart_pmtiles, build_rolling_manifest, select_active_entry,
-    write_chart_manifest, write_local_vfr_sectional_style,
+    RollingManifest, add_terrain_entries, build_raster_chart_pmtiles, build_rolling_manifest,
+    select_active_entry, write_chart_manifest, write_local_vfr_sectional_style,
+    write_rolling_manifest,
 };
 pub use pyramid::{MAX_ZOOM, MIN_ZOOM};
 pub use window::{

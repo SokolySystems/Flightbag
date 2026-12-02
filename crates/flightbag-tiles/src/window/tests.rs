@@ -9,6 +9,7 @@ fn entry(authority: &str, file: &str, from: &str, until: &str, size_bytes: u64) 
     RollingEntry {
         title: None,
         states: Vec::new(),
+        terrain: None,
         authority: authority.to_owned(),
         effective_date: from.to_owned(),
         expires_date: until.to_owned(),

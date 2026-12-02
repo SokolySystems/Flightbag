@@ -68,6 +68,7 @@ case "$action" in
             esac
         done
         mkdir -p "$dest"
+        [ -z "${FAKE_DOWNLOAD_LOG:-}" ] || echo "download $tag$patterns" >>"$FAKE_DOWNLOAD_LOG"
         for asset in "$dir"/*; do
             [ -f "$asset" ] || continue
             for pattern in $patterns; do

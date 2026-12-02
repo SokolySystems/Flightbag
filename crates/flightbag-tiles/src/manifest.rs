@@ -9,6 +9,7 @@ use flightbag_nasr::{PublishedCifpManifest, PublishedDtppManifest, PublishedWayp
 
 use crate::archive::{ArchiveError, RasterArchiveParams, write_raster_pmtiles_archive};
 use crate::ipfs::{ArtifactStorage, IpfsOptions, IpfsPublication, annotate_entries};
+use crate::terrain::TerrainEncoding;
 use crate::{PROTOTYPE_DISCLAIMER, PublishedArtifactRecord, PublishedCycleManifest};
 
 mod dtpp_volumes;
@@ -143,6 +144,9 @@ pub struct RollingEntry {
     /// Two-letter state codes the artifact covers, for an authority split by region.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub states: Vec<String>,
+    /// Tile encoding and attribution of a terrain pack.
+    #[serde(flatten, default, skip_serializing_if = "Option::is_none")]
+    pub terrain: Option<TerrainEncoding>,
 }
 
 /// Writes `harvested` raster chart tiles into a Hilbert-ordered `PMTiles` v3 archive (plus `.sha256`
@@ -399,6 +403,7 @@ pub fn build_rolling_manifest(
             entries.push(RollingEntry {
                 title: None,
                 states: Vec::new(),
+                terrain: None,
                 authority: "faa_nasr".to_owned(),
                 effective_date: nasr.effective_date,
                 expires_date: nasr.expires_date,
@@ -432,6 +437,7 @@ pub fn build_rolling_manifest(
             entries.push(RollingEntry {
                 title: None,
                 states: Vec::new(),
+                terrain: None,
                 authority: cifp.authority,
                 effective_date: cifp.effective_date,
                 expires_date: cifp.expires_date,
@@ -468,6 +474,7 @@ pub fn build_rolling_manifest(
             entries.push(RollingEntry {
                 title: None,
                 states: Vec::new(),
+                terrain: None,
                 authority: wpt.authority,
                 effective_date: wpt.effective_date,
                 expires_date: wpt.expires_date,
@@ -501,6 +508,7 @@ pub fn build_rolling_manifest(
             entries.push(RollingEntry {
                 title: None,
                 states: Vec::new(),
+                terrain: None,
                 authority: dtpp.authority,
                 effective_date: dtpp.effective_date,
                 expires_date: dtpp.expires_date,
@@ -562,6 +570,7 @@ pub fn build_rolling_manifest(
             entries.push(RollingEntry {
                 title: None,
                 states: Vec::new(),
+                terrain: None,
                 authority: chart.authority,
                 effective_date: chart.effective_date,
                 expires_date: chart.expires_date,
@@ -599,6 +608,19 @@ pub fn build_rolling_manifest(
         entries,
     };
 
+    write_rolling_manifest(&manifest, out_path)?;
+    Ok(manifest)
+}
+
+/// Writes `manifest` to `out_path` as pretty JSON with a final newline.
+///
+/// # Errors
+///
+/// Returns [`ArchiveError`] if serializing or writing fails.
+pub fn write_rolling_manifest(
+    manifest: &RollingManifest,
+    out_path: &Path,
+) -> Result<(), ArchiveError> {
     if let Some(parent) = out_path.parent() {
         fs::create_dir_all(parent).map_err(|source| ArchiveError::Io {
             path: parent.to_path_buf(),
@@ -606,14 +628,30 @@ pub fn build_rolling_manifest(
         })?;
     }
     let mut json_bytes =
-        serde_json::to_vec_pretty(&manifest).map_err(|e| ArchiveError::Json(e.to_string()))?;
+        serde_json::to_vec_pretty(manifest).map_err(|e| ArchiveError::Json(e.to_string()))?;
     json_bytes.push(b'\n');
     fs::write(out_path, json_bytes).map_err(|source| ArchiveError::Io {
         path: out_path.to_path_buf(),
         source,
-    })?;
+    })
+}
 
-    Ok(manifest)
+/// Lists the terrain packs recorded in `dir` (`terrain.<slug>.json`) in `manifest`, keeping
+/// entries ordered by authority and effective time.
+///
+/// # Errors
+///
+/// Returns [`ArchiveError::Json`] if a record is unreadable.
+pub fn add_terrain_entries(manifest: &mut RollingManifest, dir: &Path) -> Result<(), ArchiveError> {
+    let terrain =
+        crate::terrain::read_terrain_entries(dir).map_err(|e| ArchiveError::Json(e.to_string()))?;
+    manifest.entries.extend(terrain);
+    manifest.entries.sort_by(|a, b| {
+        a.authority
+            .cmp(&b.authority)
+            .then_with(|| a.effective_from_utc.cmp(&b.effective_from_utc))
+    });
+    Ok(())
 }
 
 /// Selects the entry for `authority` active at ISO-8601 UTC timestamp `now_iso_utc`

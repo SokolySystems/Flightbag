@@ -59,6 +59,7 @@ fn entry(authority: &str, file: &str, size_bytes: u64, sha256_hex: &str) -> Roll
     RollingEntry {
         title: None,
         states: Vec::new(),
+        terrain: None,
         authority: authority.to_owned(),
         effective_date: "2026-10-29".to_owned(),
         expires_date: "2026-11-26".to_owned(),
