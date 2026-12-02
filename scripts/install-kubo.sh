@@ -7,9 +7,9 @@
 #   scripts/install-kubo.sh <directory>
 set -euo pipefail
 
-version="v0.40.1"
+version="v0.43.2"
 archive="kubo_${version}_linux-amd64.tar.gz"
-sha512="86f9c07bca62d09839e53553df0f81bc306364b1467a459d52f3e4505cc948d196ed0c219c03c667cd681e057bb24bbfc0e0eebf4b83bc64a36a0e9923a60e05"
+sha512="ff9c6ad1220d1eab0eb77b891c02ef986199a730f4ee0b801fc71713c47a799fa98f25d591f628d79427abc26cf7391d78e38ac5424df031b58833436c7eae94"
 
 dest="${1:?usage: install-kubo.sh <directory>}"
 mkdir -p "$dest"
