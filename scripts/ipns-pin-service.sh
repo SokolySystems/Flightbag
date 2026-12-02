@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# Keeps a remote pinning service holding everything the product IPNS names point at: each
+# product manifest and every file it lists, pinned by CID under names that start with
+# `flightbag-ipns/`:
+#
+#   IPFS_KUBO_RPC_URL=… IPFS_PIN_SERVICE_URL=… IPFS_PIN_SERVICE_TOKEN=… \
+#     scripts/ipns-pin-service.sh <names.json> <state-dir>
+#
+# <names.json> lists the published authorities and <state-dir> holds each one's product
+# manifest CID as <authority>.cid (both from `ipns-publish.sh`); the node must hold those
+# manifests. Pins are requested, not awaited. The service fetches from any provider (the
+# operator's node keeps every file), and a later run finds the request still open instead of
+# adding another. A failed request is replaced. A pin under the prefix whose CID no product
+# lists any more is removed, so the service holds the current and upcoming editions only.
+# A token the service refuses fails the run; every other failure is a warning, retried next run.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+log() { echo "==> $*" >&2; }
+warn() { echo "warning: $*" >&2; }
+# shellcheck source=scripts/ipfs-pin.sh
+source "$ROOT/scripts/ipfs-pin.sh"
+
+: "${IPFS_KUBO_RPC_URL:?set IPFS_KUBO_RPC_URL to the node holding the product manifests}"
+: "${IPFS_PIN_SERVICE_URL:?set IPFS_PIN_SERVICE_URL}"
+: "${IPFS_PIN_SERVICE_TOKEN:?set IPFS_PIN_SERVICE_TOKEN}"
+[ "$#" -eq 2 ] || { echo "usage: ipns-pin-service.sh <names.json> <state-dir>" >&2; exit 2; }
+NAMES="$1"
+STATE="$2"
+PREFIX="flightbag-ipns/"
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+if ! psa GET "/pins?limit=1" >/dev/null 2>"$work/auth"; then
+  echo "error: the pinning service refused the request: $(cat "$work/auth")" >&2
+  exit 1
+fi
+
+# CID, pin name: one line per product manifest and per listed file, first name kept.
+while IFS= read -r authority; do
+  cid="$(cat "$STATE/$authority.cid")"
+  printf '%s\t%s\n' "$cid" "$PREFIX$authority"
+  kubo "cat?arg=$cid" --max-time 60 \
+    | jq -r --arg p "$PREFIX$authority/" '.entries[] | select(.ipfs_cid) | [.ipfs_cid, $p + .file] | @tsv'
+done < <(jq -r 'keys[]' "$NAMES") | sort -t $'\t' -k1,1 -u >"$work/wanted"
+
+psa GET "/pins?name=$PREFIX&match=partial&status=queued,pinning,pinned,failed&limit=1000" \
+  | jq -r '.results[] | [.pin.cid, .requestid, .status] | @tsv' >"$work/held"
+origins="$(kubo id --max-time 30 | jq -c '[.Addresses[]? | select(test("/(127\\.0\\.0\\.1|::1)/") | not)] | .[:20]')"
+
+held=0 requested=0 removed=0 failed=0
+while IFS=$'\t' read -r cid name; do
+  read -r request status < <(awk -F'\t' -v c="$cid" '$1 == c {print $2, $3; exit}' "$work/held") || true
+  case "${status:-}" in
+    queued | pinning | pinned)
+      held=$((held + 1))
+      continue
+      ;;
+    failed) psa DELETE "/pins/$request" >/dev/null || true ;;
+  esac
+  if jq -cn --arg cid "$cid" --arg name "$name" --argjson origins "$origins" \
+    '{cid: $cid, name: $name, origins: $origins}' | psa POST /pins --data-binary @- >/dev/null; then
+    requested=$((requested + 1))
+  else
+    warn "pinning $name ($cid) was not accepted; the next run asks again"
+    failed=$((failed + 1))
+  fi
+  request="" status=""
+done <"$work/wanted"
+
+while IFS=$'\t' read -r cid request _; do
+  grep -q "^$cid"$'\t' "$work/wanted" && continue
+  if psa DELETE "/pins/$request" >/dev/null; then
+    removed=$((removed + 1))
+  else
+    warn "removing the pin of $cid failed; the next run tries again"
+  fi
+done <"$work/held"
+log "pinning service: $held already held, $requested requested, $removed removed, $failed not accepted"

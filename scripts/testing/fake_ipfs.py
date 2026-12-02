@@ -142,6 +142,10 @@ class Handler(BaseHTTPRequestHandler):
                 KUBO_PINS[cid] = query.get("pin-name", "")
             record(f"kubo add {query.get('pin-name', '')} {cid}")
             return self.reply(200, {"Name": "file", "Hash": cid, "Size": str(len(data))})
+        if command == "cat":
+            if query.get("arg") not in BLOCKS:
+                return self.reply(500, {"Message": "block not found", "Type": "error"})
+            return self.reply(200, BLOCKS[query["arg"]])
         if command == "block/put":
             data = multipart_payload(self.headers["Content-Type"], body)
             cid = cid_of(0x70, data)

@@ -330,4 +330,38 @@ expect_calls '^kubo name flightbag-faa_nasr ' 1 "a changed product manifest is p
 expect_calls '^kubo name flightbag-faa_vfr_terminal ' 0 "other products are left alone"
 expect_calls "^kubo unpin flightbag-ipns/faa_nasr $nasr_cid" 1 "the replaced product manifest is unpinned"
 
+# --- Pinning service for the product names ---------------------------------------------------
+# Everything the names point at stays pinned: each product manifest and every listed file,
+# requested once, replaced when superseded, with pins outside the prefix left alone.
+pin_names() {
+    env IPFS_KUBO_RPC_URL="$base" IPFS_PIN_SERVICE_URL="$base/psa" IPFS_PIN_SERVICE_TOKEN="${1:-test-token}" \
+        "$root/scripts/ipns-pin-service.sh" "$scratch/names.json" "$scratch/ipns-state" 2>"$scratch/run.log"
+}
+knob psa-remote-node
+pin_names wrong-token && fail "a refused pinning-service token fails the run"
+for source in primary fallback; do
+    jq '.entries |= map(. + {ipfs_cid: ("bafyfile" + .sha256_hex)})' "$scratch/$source.json" >"$scratch/$source.next" \
+        && mv "$scratch/$source.next" "$scratch/$source.json"
+done
+ipns_run
+jq -cn '{cid: "bafyforeign", name: "someone-else", origins: ["/ip4/203.0.113.1/tcp/4001"]}' \
+    | curl -fsS -X POST -H "Authorization: Bearer test-token" --data-binary @- "$base/psa/pins" >/dev/null
+forget_calls
+pin_names || { cat "$scratch/run.log" >&2; fail "ipns-pin-service.sh exited non-zero"; }
+expect_calls '^psa pin flightbag-ipns/' 4 "two product manifests and the files they list are pinned"
+expect_calls "^psa pin flightbag-ipns/faa_nasr $(cat "$scratch/ipns-state/faa_nasr.cid")" 1 "the product manifest is pinned by its CID"
+expect_calls '^psa pin flightbag-ipns/faa_nasr/airspace.pmtiles bafyfilechanged' 1 "a listed file is pinned by its CID"
+forget_calls
+pin_names || fail "a second run succeeds"
+expect_calls '^psa ' 0 "open requests are not repeated"
+jq '.entries[0].ipfs_cid = "bafyfilenext"' "$scratch/primary.json" >"$scratch/primary.next" && mv "$scratch/primary.next" "$scratch/primary.json"
+ipns_run
+forget_calls
+pin_names || fail "a run after a new edition succeeds"
+expect_calls '^psa pin flightbag-ipns/faa_nasr/airspace.pmtiles bafyfilenext' 1 "the new file is pinned"
+expect_calls '^psa unpin flightbag-ipns/faa_nasr/airspace.pmtiles bafyfilechanged' 1 "the superseded file is unpinned"
+expect_calls '^psa unpin flightbag-ipns/faa_nasr bafk' 1 "the superseded product manifest is unpinned"
+expect_calls '^psa unpin someone-else' 0 "pins outside the prefix are left alone"
+unknob psa-remote-node
+
 echo "ipfs-pinning checks passed"

@@ -122,6 +122,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Until set to `true`, the job only proves every key matches `ipns-names.json`.
           IPNS_CI_PUBLISH: ${{ vars.IPNS_CI_PUBLISH }}
+          # Filebase keeps every product manifest and the files it lists pinned.
+          IPFS_PIN_SERVICE_URL: https://api.filebase.io/v1/ipfs
+          IPFS_PIN_SERVICE_TOKEN: ${{ secrets.FILEBASE_API_TOKEN }}
           IPNS_KEY_FAA_CIFP: ${{ secrets.IPNS_KEY_FAA_CIFP }}
           IPNS_KEY_FAA_DTPP: ${{ secrets.IPNS_KEY_FAA_DTPP }}
           IPNS_KEY_FAA_IFR_HIGH: ${{ secrets.IPNS_KEY_FAA_IFR_HIGH }}
