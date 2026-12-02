@@ -49,7 +49,7 @@ pub use fetch::{
     FetchError, NasrArchiveFingerprint, Transport, UpstreamProbe, UpstreamValidators, UreqTransport,
 };
 pub use waypoints::{
-    CompiledWaypoints, PublishedWaypointsManifest, SIMWPT01_MAGIC, SIMWPT01_VERSION,
+    CompiledWaypoints, PublishedWaypointsManifest, SIMWPT02_MAGIC, SIMWPT02_VERSION,
     WaypointRecord, WaypointsBinaryArtifact, WaypointsCompileError, WaypointsCounts,
     compile_nasr_waypoints_zip, encode_waypoints_binary, write_waypoints_pack,
 };

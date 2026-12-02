@@ -84,7 +84,9 @@ esac
 FAKE
 
 # Fake upstream: `$FAKE_UPSTREAM/<product>-<date>` holds the posting's Last-Modified (or the
-# word ERROR for an outage); `fail-build-<product>-<date>` makes that build fail. Cycle
+# word ERROR for an outage); `fail-build-<product>-<date>` makes that build fail. The waypoints
+# probe names the artifact format `$FAKE_WAYPOINTS_FORMAT` (SIMWPT02 when unset, none when
+# empty), as `flightbag probe-waypoints` does. Cycle
 # arithmetic, content identifiers, the rolling manifest and the index come from the real CLI.
 cat >"$scratch/flightbag.sh" <<'FAKE'
 #!/usr/bin/env bash
@@ -110,7 +112,12 @@ case "$sub" in
         elif [ "$(cat "$posting")" = "ERROR" ]; then
             exit 1
         else
-            jq -n --arg d "$date" --arg lm "$(cat "$posting")" '{cycle: $d, url: "https://upstream.invalid/\($d)", published: true, upstream: {last_modified: $lm, etag: null, size_bytes: 1}}'
+            jq -n --arg d "$date" --arg lm "$(cat "$posting")" '{cycle: $d, url: "https://upstream.invalid/\($d)", published: true, upstream: {last_modified: $lm, etag: null, size_bytes: 1}}' \
+                | if [ "$product" = waypoints ] && [ -n "${FAKE_WAYPOINTS_FORMAT-SIMWPT02}" ]; then
+                    jq --arg f "${FAKE_WAYPOINTS_FORMAT-SIMWPT02}" '. + {artifact_format: $f}'
+                else
+                    cat
+                fi
         fi
         ;;
     build-*)
