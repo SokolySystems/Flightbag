@@ -1,5 +1,5 @@
-//! The fixed table of terrain packs. A regional pack holds every z8–z10 tile under one Web
-//! Mercator tile: a zoom-3 tile, or one zoom-4 quarter of a zoom-3 tile whose terrain is too
+//! The fixed table of terrain packs. A regional pack holds every z8–z11 tile under one Web
+//! Mercator tile: a zoom-3 tile, or a zoom-4 or zoom-5 quarter of a tile whose terrain is too
 //! large for a single pack. Slugs name that tile, so a pack keeps its slug across editions.
 
 use super::{GLOBAL_MAX_ZOOM, REGION_MAX_ZOOM, REGION_MIN_ZOOM};
@@ -7,9 +7,33 @@ use super::{GLOBAL_MAX_ZOOM, REGION_MAX_ZOOM, REGION_MIN_ZOOM};
 /// Slug of the global pack.
 pub const GLOBAL_SLUG: &str = "world";
 
-/// Zoom-3 tiles split into their zoom-4 quarters: each holds more than 1.3 GiB at z8–z10, and
-/// a quarter of each leaves room for the source to grow well below the per-file limit.
-const SPLIT_Z3: [(u32, u32); 6] = [(1, 2), (4, 2), (4, 3), (5, 2), (6, 2), (6, 3)];
+/// Tiles split into their four children, zoom 3 and zoom 4: each holds more than 1.5 GiB at
+/// z8–z11 in the planet this table was cut for. A pack of at most 1.5 GiB leaves room for the
+/// source to grow below the per-file limit the build enforces, [`super::MAX_PACK_BYTES`]. Slugs name tiles, so a
+/// split added later renames only the packs it splits.
+const SPLIT: &[(u8, u32, u32)] = &[
+    (3, 2, 1),
+    (3, 6, 1),
+    (3, 1, 2),
+    (3, 2, 2),
+    (3, 4, 2),
+    (3, 5, 2),
+    (3, 6, 2),
+    (3, 7, 2),
+    (3, 1, 3),
+    (3, 2, 3),
+    (3, 4, 3),
+    (3, 5, 3),
+    (3, 6, 3),
+    (3, 2, 4),
+    (3, 4, 4),
+    (3, 4, 6),
+    (3, 5, 6),
+    (3, 6, 6),
+    (4, 11, 6),
+    (4, 12, 6),
+    (4, 5, 8),
+];
 
 /// Names of the zoom-3 tiles, row by row from the north (`y` 0–7), west to east (`x` 0–7).
 const Z3_NAMES: [[&str; 8]; 8] = [
@@ -152,7 +176,8 @@ pub fn tile_bounds(z: u8, x: u32, y: u32) -> [f64; 4] {
     ]
 }
 
-/// The global pack, then the regional packs row by row from the north, west to east.
+/// The global pack, then the regional packs row by row from the north, west to east, a split
+/// tile's children in place of it.
 pub fn terrain_packs() -> Vec<TerrainPack> {
     let mut packs = vec![TerrainPack {
         slug: GLOBAL_SLUG.to_owned(),
@@ -165,23 +190,27 @@ pub fn terrain_packs() -> Vec<TerrainPack> {
     }];
     for (y, row) in (0u32..).zip(Z3_NAMES) {
         for (x, name) in (0u32..).zip(row) {
-            if !SPLIT_Z3.contains(&(x, y)) {
-                packs.push(region(format!("z3-{x}-{y}"), name.to_owned(), 3, x, y));
-                continue;
-            }
-            for (i, quarter) in (0u32..).zip(QUARTERS) {
-                let (qx, qy) = (2 * x + i % 2, 2 * y + i / 2);
-                packs.push(region(
-                    format!("z4-{qx}-{qy}"),
-                    format!("{name} {quarter}"),
-                    4,
-                    qx,
-                    qy,
-                ));
-            }
+            add_tile(&mut packs, (*name).to_owned(), 3, x, y);
         }
     }
     packs
+}
+
+/// Adds the pack of tile `z/x/y`, or of its children when the tile is split. A quarter is
+/// named after its compass corner: "Europe – Northwest", then "Europe – Northwest, Southeast".
+fn add_tile(packs: &mut Vec<TerrainPack>, title: String, z: u8, x: u32, y: u32) {
+    if !SPLIT.contains(&(z, x, y)) {
+        packs.push(region(format!("z{z}-{x}-{y}"), title, z, x, y));
+        return;
+    }
+    for (i, quarter) in (0u32..).zip(QUARTERS) {
+        let child = if z == 3 {
+            format!("{title} – {quarter}")
+        } else {
+            format!("{title}, {quarter}")
+        };
+        add_tile(packs, child, z + 1, 2 * x + i % 2, 2 * y + i / 2);
+    }
 }
 
 /// The pack named `slug`.

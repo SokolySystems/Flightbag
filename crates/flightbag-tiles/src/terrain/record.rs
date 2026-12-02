@@ -5,6 +5,7 @@ use std::fs;
 use std::path::Path;
 
 use super::regions::TerrainPack;
+use super::sanity::ElevationCheck;
 use super::{GLOBAL_AUTHORITY, REGION_AUTHORITY, TerrainError};
 use crate::ipfs::ArtifactStorage;
 use crate::manifest::RollingEntry;
@@ -101,6 +102,8 @@ pub struct PublishedTerrainPack {
     pub bounds: [f64; 4],
     /// Upstream posting.
     pub upstream: TerrainUpstream,
+    /// Decoded elevations of the tiles sampled at build time.
+    pub elevation_check: ElevationCheck,
     /// Tile encoding and attribution.
     #[serde(flatten)]
     pub encoding: TerrainEncoding,
@@ -122,6 +125,8 @@ pub struct BuiltPack<'a> {
     pub tiles: u64,
     /// Upstream posting.
     pub upstream: TerrainUpstream,
+    /// Decoded elevations of the sampled tiles.
+    pub elevation_check: ElevationCheck,
 }
 
 impl PublishedTerrainPack {
@@ -156,6 +161,7 @@ impl PublishedTerrainPack {
             max_zoom: pack.max_zoom,
             bounds: pack.bounds(),
             upstream: built.upstream,
+            elevation_check: built.elevation_check,
             encoding: TerrainEncoding::upstream(),
         })
     }

@@ -45,7 +45,8 @@ impl RangeSource for FileRangeSource {
         };
         let mut file = File::open(&self.path).map_err(io)?;
         file.seek(SeekFrom::Start(offset)).map_err(io)?;
-        let mut bytes = Vec::new();
+        // Sized up front: a buffer grown by doubling leaves freed blocks the allocator keeps.
+        let mut bytes = Vec::with_capacity(usize::try_from(length).unwrap_or(0));
         file.take(length).read_to_end(&mut bytes).map_err(io)?;
         if bytes.len() as u64 != length {
             return Err(TerrainError::Source(format!(

@@ -8,7 +8,8 @@ use std::path::Path;
 use pmtiles::{Compression, PYRAMID_SIZE_BY_ZOOM, PmTilesWriter, TileCoord, TileId, TileType};
 
 use super::regions::{TerrainPack, terrain_packs};
-use super::source::{Archive, TileRun};
+use super::sanity::{ElevationCheck, SAMPLE_TILES};
+use super::source::{Archive, FileRangeSource, TileRun};
 use super::{REGION_MAX_ZOOM, TerrainError};
 
 /// `PMTiles` tile type code of WebP.
@@ -106,8 +107,11 @@ pub fn plan_packs(archive: &Archive<'_>) -> Result<TerrainPlan, TerrainError> {
     let upstream_tiles = runs.iter().map(|r| u64::from(r.run_length)).sum();
     let mut packs = Vec::new();
     let mut counted = 0;
+    let mut all_ranges = Vec::new();
     for pack in terrain_packs() {
-        let (tiles, tile_bytes) = measure(&runs, &pack_ranges(&pack)?);
+        let ranges = pack_ranges(&pack)?;
+        all_ranges.extend(ranges.iter().map(|&(lo, hi)| (lo, hi, pack.slug.clone())));
+        let (tiles, tile_bytes) = measure(&runs, &ranges);
         counted += tiles;
         if tiles > 0 {
             packs.push(PackPlan {
@@ -115,6 +119,18 @@ pub fn plan_packs(archive: &Archive<'_>) -> Result<TerrainPlan, TerrainError> {
                 tiles,
                 tile_bytes,
             });
+        }
+    }
+    // Disjoint ranges whose tiles add up to the upstream count hold every upstream tile once.
+    all_ranges.sort();
+    for pair in all_ranges.windows(2) {
+        if let [a, b] = pair
+            && b.0 < a.1
+        {
+            return Err(TerrainError::Table(format!(
+                "packs {} and {} overlap",
+                a.2, b.2
+            )));
         }
     }
     if counted != upstream_tiles {
@@ -151,21 +167,42 @@ fn measure(runs: &[TileRun], ranges: &[(u64, u64)]) -> (u64, u64) {
 }
 
 /// What [`write_pack`] wrote.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct WrittenPack {
     /// Tiles the pack addresses.
     pub tiles: u64,
     /// Byte length of the archive.
     pub size_bytes: u64,
+    /// Decoded elevations of the sampled tiles.
+    pub elevation: ElevationCheck,
+}
+
+/// Tile-ID ranges with the hash of the bytes every tile in a range holds; consecutive IDs
+/// holding the same bytes form one range, so two archives compare equal exactly when they
+/// address the same tiles with the same bytes.
+type TileSpans = Vec<(u64, u64, u64)>;
+
+fn push_span(spans: &mut TileSpans, start: u64, end: u64, data: &[u8]) {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(data, &mut hasher);
+    let hash = std::hash::Hasher::finish(&hasher);
+    match spans.last_mut() {
+        Some(last) if last.1 == start && last.2 == hash => last.1 = end,
+        _ => spans.push((start, end, hash)),
+    }
 }
 
 /// Copies the tiles of `pack` from `archive` into a new archive at `out`, describing them with
-/// `metadata` (JSON). An archive of more than `max_bytes` is removed again.
+/// `metadata` (JSON), then reads the archive back to prove it addresses exactly the upstream
+/// tiles of the pack with the same bytes. Up to [`SAMPLE_TILES`] distinct tiles are decoded on
+/// the way. An archive that fails a check, or of more than `max_bytes`, is removed again.
 ///
 /// # Errors
 ///
 /// Returns [`TerrainError`] on a read or write failure, [`TerrainError::Empty`] when upstream
-/// holds no tile of the pack, and [`TerrainError::TooLarge`] past `max_bytes`.
+/// holds no tile of the pack, [`TerrainError::Elevation`] for an implausible sampled tile,
+/// [`TerrainError::Copy`] when the archive read back differs, and [`TerrainError::TooLarge`]
+/// past `max_bytes`.
 pub fn write_pack(
     archive: &Archive<'_>,
     pack: &TerrainPack,
@@ -178,6 +215,48 @@ pub fn write_pack(
     if runs.is_empty() {
         return Err(TerrainError::Empty(pack.slug.clone()));
     }
+    let written =
+        copy_tiles(archive, pack, &runs, metadata, out).and_then(|(tiles, spans, elevation)| {
+            check_copy(out, &spans, &pack.slug)?;
+            Ok((tiles, elevation))
+        });
+    let (tiles, elevation) = match written {
+        Ok(written) => written,
+        Err(e) => {
+            fs::remove_file(out).ok();
+            return Err(e);
+        }
+    };
+    let size_bytes = fs::metadata(out)
+        .map_err(|source| TerrainError::Io {
+            path: out.to_path_buf(),
+            source,
+        })?
+        .len();
+    if size_bytes > max_bytes {
+        fs::remove_file(out).ok();
+        return Err(TerrainError::TooLarge {
+            slug: pack.slug.clone(),
+            size_bytes,
+            max_bytes,
+        });
+    }
+    Ok(WrittenPack {
+        tiles,
+        size_bytes,
+        elevation,
+    })
+}
+
+/// Writes the tiles of `runs` to `out`; returns the tile count, the spans written and the
+/// elevation check of the sampled tiles.
+fn copy_tiles(
+    archive: &Archive<'_>,
+    pack: &TerrainPack,
+    runs: &[TileRun],
+    metadata: &str,
+    out: &Path,
+) -> Result<(u64, TileSpans, ElevationCheck), TerrainError> {
     let writer_error = |e: pmtiles::PmtError| TerrainError::Writer {
         path: out.to_path_buf(),
         reason: e.to_string(),
@@ -199,11 +278,23 @@ pub fn write_pack(
         .create(file)
         .map_err(writer_error)?;
 
-    let mut reader = TileReader::new(archive, &runs);
+    let mut reader = TileReader::new(archive, runs);
+    let stride = (reader.references.len() as u64 / SAMPLE_TILES).max(1);
+    let mut sampled = std::collections::HashSet::new();
+    let mut elevation = ElevationCheck::new();
+    let mut spans = TileSpans::new();
     let mut tiles = 0u64;
-    for run in &runs {
+    for run in runs {
         let data = reader.tile(run)?;
-        for id in run.tile_id..run.tile_id + u64::from(run.run_length) {
+        let end = run.tile_id + u64::from(run.run_length);
+        if sampled.insert(run.offset) && (sampled.len() as u64 - 1).is_multiple_of(stride) {
+            let coord = TileCoord::from(TileId::new(run.tile_id).ok_or_else(|| {
+                TerrainError::Format(format!("tile ID {} is out of range", run.tile_id))
+            })?);
+            elevation.add(&pack.slug, (coord.z(), coord.x(), coord.y()), &data)?;
+        }
+        push_span(&mut spans, run.tile_id, end, &data);
+        for id in run.tile_id..end {
             let tile_id = TileId::new(id)
                 .ok_or_else(|| TerrainError::Format(format!("tile ID {id} is out of range")))?;
             writer
@@ -213,22 +304,37 @@ pub fn write_pack(
         }
     }
     writer.finalize().map_err(writer_error)?;
+    Ok((tiles, spans, elevation))
+}
 
-    let size_bytes = fs::metadata(out)
-        .map_err(|source| TerrainError::Io {
-            path: out.to_path_buf(),
-            source,
-        })?
-        .len();
-    if size_bytes > max_bytes {
-        fs::remove_file(out).ok();
-        return Err(TerrainError::TooLarge {
-            slug: pack.slug.clone(),
-            size_bytes,
-            max_bytes,
-        });
+/// Fails unless the archive at `out` addresses exactly the tiles of `spans` with their bytes.
+fn check_copy(out: &Path, spans: &TileSpans, slug: &str) -> Result<(), TerrainError> {
+    if read_spans(out)? != *spans {
+        return Err(TerrainError::Copy(format!(
+            "{} does not hold exactly the upstream tiles of {slug}",
+            out.display()
+        )));
     }
-    Ok(WrittenPack { tiles, size_bytes })
+    Ok(())
+}
+
+/// The spans of every tile the archive at `path` addresses.
+fn read_spans(path: &Path) -> Result<TileSpans, TerrainError> {
+    let source = FileRangeSource::new(path);
+    let copy = Archive::open(&source)?;
+    let runs = copy.runs_in(&[(0, u64::MAX)])?;
+    let mut reader = TileReader::new(&copy, &runs);
+    let mut spans = TileSpans::new();
+    for run in &runs {
+        let data = reader.tile(run)?;
+        push_span(
+            &mut spans,
+            run.tile_id,
+            run.tile_id + u64::from(run.run_length),
+            &data,
+        );
+    }
+    Ok(spans)
 }
 
 /// Serves tile bytes from a few large reads. Tiles of a clustered archive follow each other in

@@ -70,7 +70,7 @@ rm -rf "$FAKE_GH_ROOT"
 mkdir -p "$FAKE_GH_ROOT"
 post_planet a 20260911
 rel="$FAKE_GH_ROOT/terrain-2026-09-11"
-packs=(dem-world.pmtiles dem-z4-8-4.pmtiles dem-z3-2-3.pmtiles)
+packs=(dem-world.pmtiles dem-z4-8-4.pmtiles dem-z4-4-6.pmtiles)
 
 # --- 3. Pending and the time budget --------------------------------------------------------
 run_terrain pending || { show; fail "pending failed"; }
@@ -97,12 +97,12 @@ for f in "${packs[@]}"; do
 done
 [ "$(tail -n 1 "$FAKE_LOG")" = "upload terrain-2026-09-11 terrain-edition.json" ] \
     || { cat "$FAKE_LOG" >&2; fail "the edition marker must be uploaded last"; }
-expect_json "$rel/terrain-edition.json" '[.files[].file] == ["dem-world.pmtiles", "dem-z3-2-3.pmtiles", "dem-z4-8-4.pmtiles"]' \
+expect_json "$rel/terrain-edition.json" '[.files[].file] == ["dem-world.pmtiles", "dem-z4-4-6.pmtiles", "dem-z4-8-4.pmtiles"]' \
     "the marker names every pack"
-expect_json "$rel/terrain.z3-2-3.json" '.authority == "world_terrain_dem_region" and .min_zoom == 8 and .max_zoom == 10
-    and .tiles == 1344 and .tile_format == "webp" and .encoding == "terrarium" and .tile_size == 512
-    and (.attribution | contains("Mapterhorn")) and .title == "US Southeast, Caribbean & Central America"
-    and .url == "https://github.com/example/flightbag/releases/download/terrain-2026-09-11/dem-z3-2-3.pmtiles"
+expect_json "$rel/terrain.z4-4-6.json" '.authority == "world_terrain_dem_region" and .min_zoom == 8 and .max_zoom == 11
+    and .tiles == 5440 and .elevation_check.sampled_tiles > 0 and .elevation_check.max_m <= 9000 and .tile_format == "webp" and .encoding == "terrarium" and .tile_size == 512
+    and (.attribution | contains("Mapterhorn")) and .title == "US Southeast, Caribbean & Central America – Northwest"
+    and .url == "https://github.com/example/flightbag/releases/download/terrain-2026-09-11/dem-z4-4-6.pmtiles"
     and .effective_until_utc == "2031-09-11T00:00:00Z"' "a regional record describes its pack"
 expect_json "$rel/terrain.world.json" '.authority == "world_terrain_dem" and .min_zoom == 0 and .max_zoom == 7 and .tiles == 85' \
     "the global record describes its pack"
@@ -150,7 +150,22 @@ chmod +x "$scratch/short-pack.sh"
 if run_terrain FLIGHTBAG_BIN="$scratch/short-pack.sh" build 2027-03-01; then fail "a pack short of the planned tiles must fail the build"; fi
 compgen -G "$FAKE_GH_ROOT/terrain-2027-03-01/dem-*" >/dev/null && fail "a pack short of the planned tiles must not be uploaded"
 rm -rf "$FAKE_GH_ROOT/terrain-2027-03-01"
+# Void sentinels and spikes upstream fail the build before anything of the pack is uploaded.
+for fault in spike void; do
+    post_planet "$fault" 20270301
+    if run_terrain build 2027-03-01; then fail "a $fault tile upstream must fail the build"; fi
+    grep -q 'holds elevations' "$scratch/run.log" || { show; fail "the $fault failure must name the elevations"; }
+    [ -e "$FAKE_GH_ROOT/terrain-2027-03-01/terrain-edition.json" ] && fail "an edition with a $fault tile must not be completed"
+    rm -rf "$FAKE_GH_ROOT/terrain-2027-03-01"
+done
+# Packs copied from two postings never form an edition: the z7/z8 seam must match.
 post_planet a 20260911
+rm "$rel/terrain-edition.json"
+jq '.upstream.etag = "\"other\""' "$rel/terrain.world.json" >"$scratch/r" && \cp -f "$scratch/r" "$rel/terrain.world.json"
+if run_terrain build 2026-09-11; then fail "an edition of packs from two postings must not be completed"; fi
+grep -q 'more than one posting' "$scratch/run.log" || { show; fail "the refusal must name the mixed postings"; }
+rm "$rel/terrain.world.json"
+run_terrain build 2026-09-11 || { show; fail "rebuilding the world pack failed"; }
 
 # --- 8. Seed: the service must hold every pack before the edition is listable ---------------
 provider="$scratch/provider"
@@ -164,7 +179,7 @@ psa="$base/psa"
 # unchanged pack whose CID this edition shares; and a pin of another command.
 touch "$provider/knobs/psa-remote-node"
 shared_cid="$(jq -r '.ipfs_cid' "$rel/terrain.z4-8-4.json")"
-for pin in flightbag-terrain-2025-01-01/dem-world.pmtiles=bafy-old-world flightbag-terrain-2025-01-01/dem-z3-2-3.pmtiles=bafy-old-listed \
+for pin in flightbag-terrain-2025-01-01/dem-world.pmtiles=bafy-old-world flightbag-terrain-2025-01-01/dem-z4-4-6.pmtiles=bafy-old-listed \
     "flightbag-terrain-2025-01-01/dem-z4-8-4.pmtiles=$shared_cid" flightbag-airac-2025-01-01=bafy-airac; do
     id="$(jq -cn --arg n "${pin%%=*}" --arg c "${pin#*=}" '{cid: $c, name: $n, origins: ["/ip4/192.0.2.1/tcp/4001"]}' \
         | curl -fsS -X POST -H "Authorization: Bearer test-token" --data-binary @- "$psa/pins" | jq -r '.requestid')"
@@ -184,7 +199,7 @@ run_terrain "${seed_env[@]}" LIVE_MANIFEST_URL="file://$scratch/live/missing.jso
     || { show; cat "$provider/log" >&2; fail "seeding failed"; }
 grep -q 'psa unpin' "$provider/log" && fail "no pin may go while the live manifest is unreadable"
 run_terrain "${seed_env[@]}" seed 2026-09-11 || { show; cat "$provider/log" >&2; fail "seeding failed"; }
-for f in dem-world.pmtiles dem-z3-2-3.pmtiles; do
+for f in dem-world.pmtiles dem-z4-4-6.pmtiles; do
     grep -q "psa \(pin\|replace\) .*flightbag-terrain-2026-09-11/$f " "$provider/log" \
         || { cat "$provider/log" >&2; fail "$f must be pinned under this command's name"; }
 done
@@ -231,7 +246,7 @@ expect_json "$scratch/manifest.json" '([.entries[].authority] | sort) == ["world
     and all(.entries[]; .storage == "release_only" and (.ipfs_cid | startswith("baf")) and .airac_code == ""
         and .tile_format == "webp" and .encoding == "terrarium" and .tile_size == 512 and (.attribution | length) > 0
         and (.title | length) > 0)' "every terrain entry carries its tier, CID, encoding and attribution"
-jq '.ipfs_cid = "bafyother"' "$newer/terrain.z3-2-3.json" >"$scratch/r" && mv "$scratch/r" "$newer/terrain.z3-2-3.json"
+jq '.ipfs_cid = "bafyother"' "$newer/terrain.z4-4-6.json" >"$scratch/r" && mv "$scratch/r" "$newer/terrain.z4-4-6.json"
 collect
 expect_json "$scratch/manifest.json" '[.entries[] | .effective_date] | unique == ["2026-09-11"]' \
     "an edition with a record its marker does not name is not listed"
@@ -260,7 +275,7 @@ cp -R "$held" "$rel"
 run_publisher "2026-11-01T00:00:00Z" || { show; fail "the edition publisher failed with terrain listed"; }
 manifest="$scratch/work/manifest.json"
 expect_json "$manifest" '[.entries[] | select(.authority | startswith("world_terrain_dem")) | .file] | sort
-    == ["dem-world.pmtiles", "dem-z3-2-3.pmtiles", "dem-z4-8-4.pmtiles"]' "the publisher lists every pack"
+    == ["dem-world.pmtiles", "dem-z4-4-6.pmtiles", "dem-z4-8-4.pmtiles"]' "the publisher lists every pack"
 expect_json "$manifest" '[.entries[] | select(.authority == "faa_nasr")] | length > 0' "aeronautical editions stay listed"
 expect_json "$scratch/work/cycles.json" '.editions.world_terrain_dem.current | .site_path == null
     and (.release_url | endswith("/terrain-2026-09-11/dem-world.pmtiles")) and .effective_from_utc == "2026-09-11T00:00:00Z"' \

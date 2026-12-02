@@ -301,6 +301,7 @@ pub fn run_terrain_build(args: &TerrainArgs) -> Result<(), CliError> {
                 last_modified: posting.last_modified,
                 size_bytes: posting.size_bytes,
             },
+            elevation_check: written.elevation,
         },
     )?;
     write_json(&build.out_dir.join(record.record_file()), &record)?;

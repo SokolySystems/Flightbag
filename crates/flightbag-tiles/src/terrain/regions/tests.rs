@@ -15,41 +15,46 @@ fn the_regional_packs_partition_the_zoom_3_grid() {
         );
         assert!(!pack.title.is_empty());
     }
-    for y in 0..8u32 {
-        for x in 0..8u32 {
+    // Every z5 tile lies under exactly one regional pack: the packs tile the grid exactly.
+    for y in 0..32u32 {
+        for x in 0..32u32 {
             let covering: Vec<&TerrainPack> = packs
                 .iter()
                 .filter(|p| !p.is_global())
-                .filter(|p| (p.x >> (p.z - 3), p.y >> (p.z - 3)) == (x, y))
+                .filter(|p| (x >> (5 - p.z), y >> (5 - p.z)) == (p.x, p.y))
                 .collect();
-            let whole = covering.len() == 1 && covering[0].z == 3;
-            let quarters = covering.len() == 4
-                && covering.iter().all(|p| p.z == 4)
-                && covering
-                    .iter()
-                    .map(|p| (p.x, p.y))
-                    .collect::<HashSet<_>>()
-                    .len()
-                    == 4;
-            assert!(
-                whole || quarters,
-                "zoom-3 tile {x}/{y} is covered by {covering:?}"
+            assert_eq!(
+                covering.len(),
+                1,
+                "zoom-5 tile {x}/{y} is covered by {covering:?}"
             );
         }
+    }
+    for pack in packs.iter().filter(|p| !p.is_global()) {
+        assert!(
+            (3..=5).contains(&pack.z),
+            "{} is not a zoom-3 to 5 tile",
+            pack.slug
+        );
     }
 }
 
 #[test]
 fn slugs_name_their_tile_and_zooms_follow_the_tier() {
-    let pack = terrain_pack("z3-2-3").unwrap();
-    assert_eq!((pack.z, pack.x, pack.y), (3, 2, 3));
+    let pack = terrain_pack("z3-0-2").unwrap();
+    assert_eq!((pack.z, pack.x, pack.y), (3, 0, 2));
     assert_eq!(
         (pack.min_zoom, pack.max_zoom),
         (REGION_MIN_ZOOM, REGION_MAX_ZOOM)
     );
-    assert_eq!(pack.file(), "dem-z3-2-3.pmtiles");
-    let quarter = terrain_pack("z4-9-5").unwrap();
-    assert_eq!(quarter.title, "Europe Southeast");
+    assert_eq!(pack.file(), "dem-z3-0-2.pmtiles");
+    let quarter = terrain_pack("z4-9-4").unwrap();
+    assert_eq!(quarter.title, "Europe – Northeast");
+    let eighth = terrain_pack("z5-25-12").unwrap();
+    assert_eq!(
+        eighth.title,
+        "China & Southeast Asia – Northwest, Northeast"
+    );
     assert!(
         terrain_pack("z3-4-2").is_none(),
         "a split tile has no pack of its own"

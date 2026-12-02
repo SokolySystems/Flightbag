@@ -15,7 +15,7 @@ flightbag-core.workspace = true
 flightbag-nasr.workspace = true
 flate2.workspace = true
 i_overlay.workspace = true
-image.workspace = true
+image = { workspace = true, features = ["webp"] }
 pmtiles.workspace = true
 serde.workspace = true
 serde_json.workspace = true

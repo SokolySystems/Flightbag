@@ -2,15 +2,18 @@
 
     terrain_fixture.py <out.pmtiles> <variant>
 
-A clustered PMTiles v3 archive of WebP tiles: every tile to zoom 3, and the z8-z10 descendants of
-the zoom-5 tiles 9/13 (under zoom-3 tile 2/3) and 16/8 (under the split zoom-3 tile 4/2). Every
-seventh tile shares one body, as open ocean does upstream. <variant> goes into every tile, so two
-variants are two different postings.
+A clustered PMTiles v3 archive of real 512 px lossless WebP Terrarium tiles (`terrain-tiles/`):
+every tile to zoom 3, and the z8-z11 descendants of the zoom-5 tiles 9/13 and 16/8. Every seventh
+tile is open ocean. <variant> picks the land elevations, so two variants are two different
+postings; the variants `spike` and `void` put a 9 500 m or a 0x000000 tile into the regions.
 """
 
 import gzip
 import struct
 import sys
+from pathlib import Path
+
+TILES = Path(__file__).resolve().parent / "terrain-tiles"
 
 
 def tile_id(z, x, y):
@@ -40,12 +43,21 @@ def varint(v):
 def main(path, variant):
     ids = {tile_id(z, x, y) for z in range(4) for x in range(1 << z) for y in range(1 << z)}
     for x5, y5 in ((9, 13), (16, 8)):
-        for z in range(8, 11):
+        for z in range(8, 12):
             span = 1 << (z - 5)
             ids |= {tile_id(z, x, y) for x in range(x5 * span, (x5 + 1) * span) for y in range(y5 * span, (y5 + 1) * span)}
+    land = [(TILES / f"l{i}.webp").read_bytes() for i in range(1, 7)]
+    shift = sum(variant.encode())
+    fault = (TILES / f"{variant}.webp").read_bytes() if variant in ("spike", "void") else None
+    deep = [t for t in sorted(ids) if t >= 21845 and t % 7]
     data, offsets, entries = bytearray(), {}, []
     for tid in sorted(ids):
-        body = b"RIFF-ocean-WEBP" if tid % 7 == 0 else f"RIFF-{variant}-{tid}-WEBP".encode()
+        if fault is not None and tid == deep[len(deep) // 2]:
+            body = fault
+        elif tid % 7 == 0:
+            body = (TILES / "ocean.webp").read_bytes()
+        else:
+            body = land[(tid + shift) % 6]
         if body not in offsets:
             offsets[body] = len(data)
             data += body

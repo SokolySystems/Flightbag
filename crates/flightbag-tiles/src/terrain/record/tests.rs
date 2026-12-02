@@ -19,6 +19,11 @@ fn record(slug: &str) -> PublishedTerrainPack {
                 size_bytes: 1,
                 posting_sha256_hex: "b".repeat(64),
             },
+            elevation_check: ElevationCheck {
+                sampled_tiles: 1,
+                min_m: 0.0,
+                max_m: 1.0,
+            },
         },
     )
     .unwrap()
@@ -40,7 +45,7 @@ fn records_become_manifest_entries_carrying_encoding_and_attribution() {
     let dir =
         std::env::temp_dir().join(format!("flightbag_terrain_records_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    for r in [record("world"), record("z3-2-3")] {
+    for r in [record("world"), record("z4-4-6")] {
         std::fs::write(dir.join(r.record_file()), serde_json::to_vec(&r).unwrap()).unwrap();
     }
     std::fs::write(dir.join("terrain-edition.json"), b"{}").unwrap();

@@ -1,5 +1,5 @@
 //! Offline terrain: Terrarium-encoded elevation tiles copied from an upstream `PMTiles` planet
-//! into one global pack (z0–z7) and a fixed table of regional packs (z8–z10), each a separate
+//! into one global pack (z0–z7) and a fixed table of regional packs (z8–z11), each a separate
 //! download. Tiles are copied byte for byte, so a pack decodes exactly like the upstream.
 
 mod extract;
@@ -7,6 +7,7 @@ mod extract;
 mod fixture;
 mod record;
 mod regions;
+mod sanity;
 mod source;
 
 use std::path::PathBuf;
@@ -21,6 +22,7 @@ pub use record::{
     TerrainUpstream, pack_metadata, read_terrain_entries,
 };
 pub use regions::{GLOBAL_SLUG, TerrainPack, terrain_pack, terrain_packs, tile_bounds};
+pub use sanity::{ElevationCheck, MAX_ELEVATION_M, MIN_ELEVATION_M, SAMPLE_TILES, TILE_SIZE};
 pub use source::{Archive, ArchiveHeader, FileRangeSource, HEADER_BYTES, RangeSource, TileRun};
 
 /// Manifest authority of the global pack.
@@ -32,9 +34,10 @@ pub const GLOBAL_MAX_ZOOM: u8 = 7;
 /// Lowest zoom of a regional pack.
 pub const REGION_MIN_ZOOM: u8 = 8;
 /// Highest zoom of a regional pack.
-pub const REGION_MAX_ZOOM: u8 = 10;
-/// Largest pack that is published: the pinning service and some clients refuse larger files.
-pub const MAX_PACK_BYTES: u64 = 2 << 30;
+pub const REGION_MAX_ZOOM: u8 = 11;
+/// Largest pack that is published, 1.8 GiB: Release assets stop at 2 GiB, and a download
+/// that size still finishes on a mobile connection.
+pub const MAX_PACK_BYTES: u64 = (18 << 30) / 10;
 
 /// Errors of reading an upstream archive or writing a pack.
 #[derive(Debug, Error)]
@@ -78,6 +81,19 @@ pub enum TerrainError {
         /// Explanation from `pmtiles`.
         reason: String,
     },
+    /// A sampled tile is not a plausible elevation tile.
+    #[error("terrain pack {slug} tile {tile} {reason}")]
+    Elevation {
+        /// Pack slug.
+        slug: String,
+        /// `z/x/y` of the tile.
+        tile: String,
+        /// What is wrong with it.
+        reason: String,
+    },
+    /// A written pack does not hold exactly the upstream tiles it was copied from.
+    #[error("terrain copy: {0}")]
+    Copy(String),
     /// A record could not be read or written.
     #[error("terrain record: {0}")]
     Json(String),

@@ -162,6 +162,11 @@ write_edition_marker() {
     '([.files[].slug] | sort) == ([$plan[0].packs[].slug] | sort)' "$WORK/$TERRAIN_EDITION_MARKER" >/dev/null; then
     die "terrain $date: the records on $tag are not the packs of the plan"
   fi
+  # The global pack and the regions meet at z7/z8: they must come from one posting.
+  if ! jq -e -s --slurpfile plan "$WORK/plan.json" 'all(.[]; .upstream.etag == $plan[0].upstream.etag)' \
+    "$records"/terrain.*.json >/dev/null; then
+    die "terrain $date: the packs on $tag were copied from more than one posting"
+  fi
   "$GH" release upload "$tag" "$WORK/$TERRAIN_EDITION_MARKER" --clobber
   log "terrain $date: all $(jq '.files | length' "$WORK/$TERRAIN_EDITION_MARKER") packs are on $tag"
 }
