@@ -325,6 +325,20 @@ if run_volumes "$now" "${seed_env[@]}" seed 2026-12-24; then fail "a pack that d
 grep -q "$first does not match" "$scratch/run.log" || { show; fail "the mismatching pack must be named"; }
 \cp -f "$scratch/pack.bak" "$upc/$first"
 
+# Once 2026-12-24 has expired, retention removes every pin the seed made for it, renamed
+# import pins included, and leaves no pin of its packs behind.
+: >"$provider/log"
+run_volumes "2027-02-01T12:00:00Z" "${seed_env[@]}" seed 2026-12-24 || { show; fail "seeding after expiry failed"; }
+grep -q "already holds $first ($(jq -r '.cid' "$upc/$first.cid.json")) as \[\"flightbag-airac-dtpp-volumes-2026-12-24/$first\"\]" "$scratch/run.log" \
+    || { show; fail "a held pack must be logged with the names of its pins"; }
+while IFS= read -r pack; do
+    cid="$(jq -r '.cid' "$upc/$pack.cid.json")"
+    grep -qx "psa unpin flightbag-airac-dtpp-volumes-2026-12-24/$pack $cid" "$provider/log" \
+        || { cat "$provider/log" >&2; fail "$pack's pin must be removed once its edition expires"; }
+    curl -fsS -H "Authorization: Bearer test-token" "$psa/pins?cid=$cid&status=queued,pinning,pinned,failed" | jq -e '.count == 0' >/dev/null \
+        || fail "no pin of $pack may outlive its edition"
+done <<<"$packs"
+
 run_volumes "$now" SEED_ONLY=true DTPP_DATE=2026-12-24 pending || { show; fail "seed-only planning failed"; }
 grep -qx 'editions=' "$scratch/output" && grep -qx 'seed=2026-12-24' "$scratch/output" \
     || { show; fail "seed-only must seed the listed edition and build nothing"; }

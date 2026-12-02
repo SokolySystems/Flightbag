@@ -102,7 +102,8 @@ ipfs_car_name_pin() {
 ipfs_car_push() {
   local file="$1" cid="$2" name="$3" car before stale outcome=0
   if psa_holds "$cid"; then
-    log "IPFS: the pinning service already holds $(basename "$file") ($cid)"
+    # The names show whose pins hold it, and so whether this command's retention ever drops them.
+    log "IPFS: the pinning service already holds $(basename "$file") ($cid) as $(psa GET "/pins?cid=$cid&status=pinned&limit=1000" | jq -c '[.results[].pin.name]' || echo '?')"
     return 0
   fi
   car="$(mktemp)"
