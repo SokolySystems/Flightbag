@@ -139,10 +139,17 @@ impl UreqTransport {
     /// Constructs a production transport with a 10-minute stream timeout and 3 attempts.
     pub fn new() -> Self {
         Self {
-            agent: ureq::AgentBuilder::new()
+            agent: ureq::Agent::config_builder()
                 .user_agent(USER_AGENT)
-                .timeout(Duration::from_secs(600))
-                .build(),
+                .timeout_global(Some(Duration::from_secs(600)))
+                // Error statuses are answers, not transport failures: the probe and the retry
+                // loop read them.
+                .http_status_as_error(false)
+                // Connect directly, ignoring `*_PROXY` variables, and give up after 5 hops.
+                .proxy(None)
+                .max_redirects(5)
+                .build()
+                .into(),
             max_attempts: 3,
         }
     }
@@ -150,23 +157,29 @@ impl UreqTransport {
     fn call_once(&self, url: &str, range: Option<&str>) -> Result<TransportResponse, FetchError> {
         let mut req = self.agent.get(url);
         if let Some(range_val) = range {
-            req = req.set("Range", range_val);
+            req = req.header("Range", range_val);
         }
         match req.call() {
-            Ok(resp) | Err(ureq::Error::Status(_, resp)) => {
-                let status = resp.status();
+            Ok(resp) => {
+                let status = resp.status().as_u16();
+                let header = |name: &str| {
+                    resp.headers()
+                        .get(name)
+                        .and_then(|value| value.to_str().ok())
+                        .map(str::to_owned)
+                };
                 let validators = UpstreamValidators {
-                    last_modified: resp.header("Last-Modified").map(str::to_owned),
-                    etag: resp.header("ETag").map(str::to_owned),
+                    last_modified: header("Last-Modified"),
+                    etag: header("ETag"),
                     size_bytes: total_size_bytes(
                         status,
-                        resp.header("Content-Range"),
-                        resp.header("Content-Length"),
+                        header("Content-Range").as_deref(),
+                        header("Content-Length").as_deref(),
                     ),
                 };
                 Ok(TransportResponse {
                     status,
-                    body: Box::new(resp.into_reader()),
+                    body: Box::new(resp.into_body().into_reader()),
                     validators,
                 })
             }
