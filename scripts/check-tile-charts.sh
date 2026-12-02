@@ -214,11 +214,14 @@ if run_tiles "$now" "${seed_env[@]}" seed ifr_high/2026-10-29; then fail "a PMTi
 run_tiles "$now" "${seed_env[@]}" seed ifr_high/2026-10-29 || { show; fail "seeding failed"; }
 grep -q "the pinning service holds $cid" "$scratch/run.log" || { show; fail "the seed must confirm the pin"; }
 grep -qx "rpc import $cid" "$provider/log" || { cat "$provider/log" >&2; fail "the PMTiles must arrive as a CAR whose root is its listed CID"; }
-curl -fsS -H "Authorization: Bearer test-token" "$psa/pins?cid=$cid&status=pinned" | jq -e '.count == 1' >/dev/null \
-    || fail "the PMTiles must be pinned exactly once"
+curl -fsS -H "Authorization: Bearer test-token" "$psa/pins?cid=$cid&status=pinned" \
+    | jq -e '.count == 1 and .results[0].pin.name == "flightbag-airac-ifr_high-2026-10-29/ifr_high.pmtiles"' >/dev/null \
+    || fail "the PMTiles must be pinned exactly once, under its own name, so retention can remove it"
 grep -q '^kubo \|origins' "$provider/log" && { cat "$provider/log" >&2; fail "the seed must not serve the PMTiles from a node"; }
 expect_json "$rel/ifr_high.pmtiles.pinned.json" ".cids == [\"$cid\"]" "the seed must record the pinned CID on the Release"
-[ "$(grep -c 'psa unpin' "$provider/log")" = 1 ] || { cat "$provider/log" >&2; fail "exactly one expired pin of this product must go"; }
+# The pin the stuck run above left unfinished is dropped before the import; it is not expired.
+[ "$(grep 'psa unpin' "$provider/log" | grep -vc ' flightbag-airac-ifr_high-2026-10-29/')" = 1 ] \
+    || { cat "$provider/log" >&2; fail "exactly one expired pin of this product must go"; }
 grep -q 'psa unpin flightbag-airac-ifr_high-2026-09-03 ' "$provider/log" || { cat "$provider/log" >&2; fail "the product's expired pin must go"; }
 
 # A held edition is not sent again: every run seeds every listed edition, cheaply.
