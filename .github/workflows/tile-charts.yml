@@ -31,7 +31,7 @@ jobs:
       editions: ${{ steps.pending.outputs.editions }}
       seed: ${{ steps.pending.outputs.seed }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build flightbag CLI (release)
@@ -41,7 +41,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ./scripts/publish-tile-charts.sh pending
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: flightbag-cli
           path: target/release/flightbag
@@ -56,8 +56,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: flightbag-cli
           path: ${{ runner.temp }}/bin
@@ -89,10 +89,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Kubo
         run: ./scripts/install-kubo.sh "$RUNNER_TEMP/kubo" >>"$GITHUB_PATH"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: flightbag-cli
           path: ${{ runner.temp }}/bin
@@ -138,8 +138,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: flightbag-cli
           path: ${{ runner.temp }}/bin
