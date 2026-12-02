@@ -200,7 +200,14 @@ pub fn compile_nasr_waypoints_zip(
     })?;
 
     let csv_zip_name = (0..outer.len())
-        .filter_map(|i| outer.by_index(i).ok().map(|f| f.name().to_owned()))
+        .filter_map(|i| {
+            outer
+                .by_index(i)
+                .ok()?
+                .name()
+                .ok()
+                .map(|name| name.into_owned())
+        })
         .find(|name| name.starts_with("CSV_Data/") && name.ends_with("_CSV.zip"))
         .ok_or_else(|| WaypointsCompileError::Zip {
             context: nasr_zip_path.display().to_string(),

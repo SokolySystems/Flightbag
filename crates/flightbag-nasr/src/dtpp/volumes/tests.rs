@@ -399,6 +399,28 @@ fn pacific_territories_get_their_own_codes_not_the_metafile_placeholder() {
 }
 
 #[test]
+fn bulk_archive_index_strips_folders_and_ignores_case_and_non_pdfs() {
+    // Plates are looked up by bare upper-case file name, whatever folder or case the archive
+    // stores them under; directories and other files never enter the index.
+    let dir = std::env::temp_dir().join(format!("dtpp-zip-index-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("bulk.zip");
+    write_zip(
+        &path,
+        &[
+            ("plates/sub/00285ad.pdf", pdf("nested")),
+            ("compare_pdf\\00285IL22L.PDF", pdf("backslash")),
+            ("README.TXT", b"not a plate".to_vec()),
+        ],
+    );
+    let mut source = DtppPdfSource::open(&[path], None).unwrap();
+    assert_eq!(source.read("00285AD.PDF").unwrap(), pdf("nested"));
+    assert_eq!(source.read("00285IL22L.PDF").unwrap(), pdf("backslash"));
+    assert_eq!(source.size_hint("README.TXT"), None);
+    drop(fs::remove_dir_all(&dir));
+}
+
+#[test]
 fn entity_references_and_prefixed_names_parse_as_before() {
     // The XML reader hands text, entity references and names to the parser separately; a chart
     // name with `&amp;` and a namespace-prefixed attribute must read exactly as written.
