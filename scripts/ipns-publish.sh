@@ -32,7 +32,8 @@
 #   IPNS_TTL             how long resolvers may cache a record (default 1h)
 #   IPNS_SEQUENCE        sequence of every record this run signs (default: Unix time now)
 #   IPNS_FOLD            JSON map of an authority to the product whose name lists its entries
-#                        (default: the d-TPP volume packs follow the `faa_dtpp` name)
+#                        (default: the d-TPP volume packs follow the `faa_dtpp` name, the
+#                        terrain regions the `world_terrain_dem` name)
 #   IPNS_EXPORT_DIR      when set, each published authority's signed record and product
 #                        manifest are written there as <authority>.ipns-record and
 #                        <authority>.car, for `ipfs name put` and `ipfs dag import` elsewhere
@@ -48,8 +49,9 @@ LIFETIME="${IPNS_LIFETIME:-8760h}"
 TTL="${IPNS_TTL:-1h}"
 SEQUENCE="${IPNS_SEQUENCE:-$(date +%s)}"
 EXPORT="${IPNS_EXPORT_DIR:-}"
-# The d-TPP volume packs are published behind the d-TPP product's existing name.
-DEFAULT_FOLD='{"faa_dtpp_volume": "faa_dtpp"}'
+# The d-TPP volume packs are published behind the d-TPP product's name, and the detailed terrain
+# regions behind the world terrain pack's, so one name follows each product as a whole.
+DEFAULT_FOLD='{"faa_dtpp_volume": "faa_dtpp", "world_terrain_dem_region": "world_terrain_dem"}'
 FOLD="${IPNS_FOLD:-$DEFAULT_FOLD}"
 PIN_PREFIX="flightbag-ipns/"
 [ "$#" -gt 0 ] || { echo "usage: ipns-publish.sh <manifest>..." >&2; exit 2; }
