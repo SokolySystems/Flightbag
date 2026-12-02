@@ -397,3 +397,25 @@ fn pacific_territories_get_their_own_codes_not_the_metafile_placeholder() {
     let territory = volumes.iter().find(|v| v.id == "SC-5").unwrap();
     assert_eq!(territory.states(), ["GU"]);
 }
+
+#[test]
+fn entity_references_and_prefixed_names_parse_as_before() {
+    // The XML reader hands text, entity references and names to the parser separately; a chart
+    // name with `&amp;` and a namespace-prefixed attribute must read exactly as written.
+    let xml = METAFILE
+        .replace("PHLBO FOUR", "PHLBO FOUR &amp; &lt;ALT&gt;")
+        .replace(r#"apt_ident="AUS""#, r#"x:apt_ident="AUS""#);
+    assert_ne!(xml, METAFILE);
+    let path = std::env::temp_dir().join(format!("dtpp-entities-{}.xml", std::process::id()));
+    fs::write(&path, xml).unwrap();
+    let volumes = parse_dtpp_volumes(&path, "2612").unwrap();
+    fs::remove_file(&path).unwrap();
+    let names: Vec<&str> = volumes
+        .iter()
+        .flat_map(|v| v.records.iter())
+        .map(|r| r.record.chart_name.as_str())
+        .collect();
+    assert!(names.contains(&"PHLBO FOUR & <ALT>"), "{names:?}");
+    let austin = volumes.iter().find(|v| v.id == "SC-5").unwrap();
+    assert_eq!(austin.records[0].record.airport_ident, "KAUS");
+}

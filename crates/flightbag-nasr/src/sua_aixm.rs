@@ -219,7 +219,7 @@ fn parse_sua_xml(
     loop {
         match reader.read_event() {
             Ok(Event::Start(e)) => {
-                let tag = local_name_bytes(e.name().as_ref());
+                let tag = local_name(e.name().as_ref());
                 handle_open_tag(
                     &tag,
                     &e,
@@ -233,7 +233,7 @@ fn parse_sua_xml(
                 stack.push(tag);
             }
             Ok(Event::Empty(e)) => {
-                let tag = local_name_bytes(e.name().as_ref());
+                let tag = local_name(e.name().as_ref());
                 handle_open_tag(
                     &tag,
                     &e,
@@ -246,7 +246,7 @@ fn parse_sua_xml(
                 );
             }
             Ok(Event::Text(t)) => {
-                let text = std::str::from_utf8(t.as_ref()).unwrap_or("").trim();
+                let text = t.as_ref().trim();
                 if !text.is_empty() {
                     handle_text(
                         text,
@@ -263,7 +263,7 @@ fn parse_sua_xml(
                 }
             }
             Ok(Event::End(e)) => {
-                let tag = local_name_bytes(e.name().as_ref());
+                let tag = local_name(e.name().as_ref());
                 let _ = stack.pop();
                 match tag.as_str() {
                     "LineStringSegment"
@@ -842,12 +842,8 @@ fn parse_lon_lat_pairs(text: &str) -> Vec<[f64; 2]> {
     pts
 }
 
-fn local_name_bytes(raw: &[u8]) -> String {
-    let slice = match raw.iter().rposition(|&b| b == b':') {
-        Some(pos) => raw.get(pos + 1..).unwrap_or(raw),
-        None => raw,
-    };
-    String::from_utf8_lossy(slice).into_owned()
+fn local_name(raw: &str) -> String {
+    raw.rsplit(':').next().unwrap_or(raw).to_owned()
 }
 
 fn attr_local(elem: &BytesStart<'_>, target: &str) -> Option<String> {
@@ -855,8 +851,8 @@ fn attr_local(elem: &BytesStart<'_>, target: &str) -> Option<String> {
         let Ok(attr) = attr_res else {
             continue;
         };
-        if local_name_bytes(attr.key.as_ref()) == target {
-            return Some(String::from_utf8_lossy(&attr.value).into_owned());
+        if local_name(attr.key.as_ref()) == target {
+            return Some(attr.value.into_owned());
         }
     }
     None
