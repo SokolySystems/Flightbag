@@ -31,6 +31,7 @@ fi
 grep -q 'scripts/publish-terrain.sh alarm' "$workflow" || fail "the terrain alarm must run"
 grep -q 'gh workflow run airac-pages.yml' "$workflow" || fail "a pinned edition must trigger the publisher"
 grep -q 'IPFS_PIN_SERVICE_TOKEN: ${{ secrets.FILEBASE_API_TOKEN }}' "$workflow" || fail "the seed must use the Filebase token"
+grep -q 'IPFS_RPC_IMPORT_URL: https://rpc.filebase.io' "$workflow" || fail "the seed must push CARs to Filebase's RPC"
 if grep -q 'IPNS_KEY' "$workflow"; then fail "the terrain workflow must never see an IPNS key"; fi
 if grep -Eq 'gh release|terrain-build|terrain-plan' "$workflow"; then
     fail "terrain build and Release logic belongs in scripts/publish-terrain.sh, not the YAML"
@@ -167,7 +168,8 @@ grep -q 'more than one posting' "$scratch/run.log" || { show; fail "the refusal 
 rm "$rel/terrain.world.json"
 run_terrain build 2026-09-11 || { show; fail "rebuilding the world pack failed"; }
 
-# --- 8. Seed: the service must hold every pack before the edition is listable ---------------
+# --- 8. Seed: every pack is pushed as a CAR; the edition is listable once the service holds all
+command -v "${IPFS_BIN:-ipfs}" >/dev/null || fail "the seed guard needs Kubo (scripts/install-kubo.sh)"
 provider="$scratch/provider"
 mkdir -p "$provider"
 exec 3< <(exec python3 "$root/scripts/testing/fake_ipfs.py" "$provider")
@@ -175,45 +177,90 @@ fake_pid=$!
 read -r port <&3 || fail "fake IPFS provider did not start"
 base="http://127.0.0.1:$port"
 psa="$base/psa"
-# Pins of an older terrain edition: one still listed live, one superseded, and one of an
-# unchanged pack whose CID this edition shares; and a pin of another command.
+# Pins of an older terrain edition: by this command's name (one superseded, one still listed
+# live, one of an unchanged pack whose CID this edition shares), as a CAR import names them
+# (one superseded, one still listed live), and pins of other commands.
 touch "$provider/knobs/psa-remote-node"
 shared_cid="$(jq -r '.ipfs_cid' "$rel/terrain.z4-8-4.json")"
 for pin in flightbag-terrain-2025-01-01/dem-world.pmtiles=bafy-old-world flightbag-terrain-2025-01-01/dem-z4-4-6.pmtiles=bafy-old-listed \
-    "flightbag-terrain-2025-01-01/dem-z4-8-4.pmtiles=$shared_cid" flightbag-airac-2025-01-01=bafy-airac; do
+    "flightbag-terrain-2025-01-01/dem-z4-8-4.pmtiles=$shared_cid" bafy-old-import=bafy-old-import bafy-old-import-listed=bafy-old-import-listed \
+    flightbag-airac-2025-01-01=bafy-airac other-product=bafy-other; do
     id="$(jq -cn --arg n "${pin%%=*}" --arg c "${pin#*=}" '{cid: $c, name: $n, origins: ["/ip4/192.0.2.1/tcp/4001"]}' \
         | curl -fsS -X POST -H "Authorization: Bearer test-token" --data-binary @- "$psa/pins" | jq -r '.requestid')"
     curl -fsS -H "Authorization: Bearer test-token" "$psa/pins/$id" >/dev/null
 done
 rm "$provider/knobs/psa-remote-node"
+# A newer edition (built, not yet listed) whose pack is pinned: retention must never reach it.
+touch "$provider/knobs/psa-remote-node"
+curl -fsS -X POST -H "Authorization: Bearer test-token" --data-binary '{"cid": "bafy-new-import", "name": "bafy-new-import", "origins": ["/ip4/192.0.2.1/tcp/4001"]}' "$psa/pins" >/dev/null
+rm "$provider/knobs/psa-remote-node"
+mkdir -p "$FAKE_GH_ROOT/terrain-2027-03-01"
+jq -n '{schema_version: 1, edition: "2027-03-01", files: [{file: "dem-world.pmtiles", ipfs_cid: "bafy-new-import"}]}' \
+    >"$FAKE_GH_ROOT/terrain-2027-03-01/terrain-edition.json"
+older="$FAKE_GH_ROOT/terrain-2025-01-01"
+mkdir -p "$older"
+jq -n --arg s "$shared_cid" '{schema_version: 1, edition: "2025-01-01", files: [
+    {file: "dem-world.pmtiles", ipfs_cid: "bafy-old-import"}, {file: "dem-z4-4-6.pmtiles", ipfs_cid: "bafy-old-import-listed"},
+    {file: "dem-z4-8-4.pmtiles", ipfs_cid: $s}]}' >"$older/terrain-edition.json"
 mkdir -p "$scratch/live"
-jq -n '{entries: [{ipfs_cid: "bafy-old-listed"}]}' >"$scratch/live/manifest.json"
-seed_env=(IPFS_KUBO_RPC_URL="$base" IPFS_PIN_SERVICE_URL="$psa" IPFS_PIN_SERVICE_TOKEN=test-token IPFS_PIN_POLL_S=0
+jq -n '{entries: [{ipfs_cid: "bafy-old-listed"}, {ipfs_cid: "bafy-old-import-listed"}]}' >"$scratch/live/manifest.json"
+seed_env=(IPFS_RPC_IMPORT_URL="$base" IPFS_PIN_SERVICE_URL="$psa" IPFS_PIN_SERVICE_TOKEN=test-token IPFS_PIN_POLL_S=0
     LIVE_MANIFEST_URL="file://$scratch/live/manifest.json")
+imports() { grep -c "^POST /api/v0/dag/import" "$provider/requests" || true; }
+
+touch "$provider/knobs/import-unauthorized"
+if run_terrain "${seed_env[@]}" seed 2026-09-11; then fail "a refused token must fail the seed"; fi
+rm "$provider/knobs/import-unauthorized"
+grep -q 'refused the token; nothing more is sent' "$scratch/run.log" || { show; fail "a refused token must stop the seed"; }
+[ "$(imports)" = 1 ] || fail "after a refused token no further pack may be sent"
+# Imported but not listed as pinned (yet): the run fails, and the next one checks again.
 touch "$provider/knobs/psa-stuck"
-if run_terrain "${seed_env[@]}" IPFS_PIN_TIMEOUT_S=1 seed 2026-09-11; then fail "a seed that leaves a pin queued must fail"; fi
+if run_terrain "${seed_env[@]}" IPFS_PIN_TIMEOUT_S=1 seed 2026-09-11; then fail "a seed that leaves a pack unpinned must fail"; fi
+rm "$provider/knobs/psa-stuck"
+grep -q 'the next run checks again' "$scratch/run.log" || { show; fail "an unconfirmed pack must be left to the next run"; }
 [ -e "$rel/terrain-pinned.json" ] && fail "an edition the service does not hold in full must not be marked pinned"
 grep -q 'psa unpin' "$provider/log" && fail "a failed seed must remove nothing"
-rm "$provider/knobs/psa-stuck"
+# The time budget stops a run between packs; the next run carries on.
+before="$(imports)"
+if run_terrain "${seed_env[@]}" TERRAIN_BUDGET_S=0 seed 2026-09-11; then fail "a seed cut short must not succeed"; fi
+grep -q 'time budget spent' "$scratch/run.log" || { show; fail "a seed cut short must say so"; }
+[ "$(imports)" = "$before" ] || fail "a spent budget must start no further pack"
+# A pack on the Release that differs from the edition marker is never sent.
+\cp -f "$rel/dem-world.pmtiles" "$scratch/world.keep"
+printf 'tampered' >>"$rel/dem-world.pmtiles"
+if run_terrain "${seed_env[@]}" seed 2026-09-11; then fail "a pack differing from the edition marker must fail the seed"; fi
+grep -q 'dem-world.pmtiles on terrain-2026-09-11 does not match the edition marker' "$scratch/run.log" \
+    || { show; fail "the seed must name the pack that differs"; }
+[ "$(imports)" = "$before" ] || fail "a pack differing from the edition marker must not be sent"
+\cp -f "$scratch/world.keep" "$rel/dem-world.pmtiles"
+
 run_terrain "${seed_env[@]}" LIVE_MANIFEST_URL="file://$scratch/live/missing.json" seed 2026-09-11 \
     || { show; cat "$provider/log" >&2; fail "seeding failed"; }
 grep -q 'psa unpin' "$provider/log" && fail "no pin may go while the live manifest is unreadable"
-run_terrain "${seed_env[@]}" seed 2026-09-11 || { show; cat "$provider/log" >&2; fail "seeding failed"; }
 for f in dem-world.pmtiles dem-z4-4-6.pmtiles; do
-    grep -q "psa \(pin\|replace\) .*flightbag-terrain-2026-09-11/$f " "$provider/log" \
-        || { cat "$provider/log" >&2; fail "$f must be pinned under this command's name"; }
+    cid="$(jq -r --arg f "$f" '.files[] | select(.file == $f) | .ipfs_cid' "$rel/terrain-edition.json")"
+    grep -qx "rpc import $cid" "$provider/log" || { cat "$provider/log" >&2; fail "$f must arrive as a CAR whose root is its listed CID"; }
 done
-grep -q "flightbag-terrain-2026-09-11/dem-z4-8-4.pmtiles" "$provider/log" \
-    && { cat "$provider/log" >&2; fail "a pack the service already holds must not be pinned again"; }
-grep -q 'psa replace' "$provider/log" || { cat "$provider/log" >&2; fail "a request left by an earlier run must be replaced, not waited on"; }
+grep -q "rpc import $shared_cid" "$provider/log" && { cat "$provider/log" >&2; fail "a pack the service already holds must not be sent again"; }
+grep -q '^kubo \|origins' "$provider/log" && { cat "$provider/log" >&2; fail "the seed must not serve the packs from a node"; }
 expect_json "$rel/terrain-pinned.json" '(.cids | length) == 3' "the pinned marker names every pack"
-[ "$(grep -c 'psa unpin' "$provider/log")" = 1 ] || { cat "$provider/log" >&2; fail "exactly one superseded pin must go"; }
-grep -q 'psa unpin flightbag-terrain-2025-01-01/dem-world.pmtiles ' "$provider/log" \
-    || { cat "$provider/log" >&2; fail "the superseded pin no live manifest lists must go"; }
+
 : >"$provider/log"
-run_terrain "${seed_env[@]}" seed 2026-09-11 || { show; fail "a repeated seed failed"; }
-grep -q 'psa pin\|psa replace\|POST /api/v0/add' "$provider/log" && { cat "$provider/log" >&2; fail "a held pack must not be served again"; }
+run_terrain "${seed_env[@]}" seed 2026-09-11 || { show; cat "$provider/log" >&2; fail "seeding failed"; }
+[ "$(grep -c 'psa unpin' "$provider/log")" = 2 ] || { cat "$provider/log" >&2; fail "exactly the two superseded pins must go"; }
+grep -q 'psa unpin flightbag-terrain-2025-01-01/dem-world.pmtiles ' "$provider/log" \
+    || { cat "$provider/log" >&2; fail "a superseded pin of this command's name must go"; }
+grep -q 'psa unpin bafy-old-import bafy-old-import$' "$provider/log" \
+    || { cat "$provider/log" >&2; fail "a superseded pack's import pin must go by CID"; }
+: >"$provider/log"
+before="$(imports)"
+run_terrain "${seed_env[@]}" FAKE_DOWNLOAD_LOG="$scratch/downloads" seed 2026-09-11 || { show; fail "a repeated seed failed"; }
+[ "$(imports)" = "$before" ] || fail "a held pack must not be sent again"
+grep -q ' dem-' "$scratch/downloads" && { cat "$scratch/downloads" >&2; fail "a held pack must not even be downloaded"; }
+grep -q 'psa unpin' "$provider/log" && { cat "$provider/log" >&2; fail "a repeated seed has nothing left to remove"; }
 grep -q '^upload' "$FAKE_LOG" && { cat "$FAKE_LOG" >&2; fail "a seed of a pinned edition must not upload again"; }
+grep -q 'bafy-new-import' "$provider/log" && { cat "$provider/log" >&2; fail "a newer edition's pins must never be removed"; }
+rm -rf "$FAKE_GH_ROOT/terrain-2027-03-01"
 
 # --- 9. The edition publisher lists exactly the newest complete, pinned edition -------------
 collect() {

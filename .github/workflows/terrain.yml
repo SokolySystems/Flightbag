@@ -68,12 +68,13 @@ jobs:
           FLIGHTBAG_BIN="$RUNNER_TEMP/bin/flightbag" WORK_DIR="$RUNNER_TEMP/work" \
             ./scripts/publish-terrain.sh build "$EDITION"
 
-  # Filebase fetches by CID from a peer, and only the Release holds the packs. The
+  # Filebase cannot fetch from a runner, which accepts no inbound connection, so the packs are
+  # pushed to it, as many as the time budget allows; the next daily run continues. The
   # `ipns-publish` environment holds the Filebase token and admits `main` alone; this job needs
   # that token only, and Release write access for the pinned marker. It also runs when nothing
   # is pending: that is when a superseded edition's pins are dropped.
   seed:
-    name: Serve the packs to Filebase
+    name: Push the packs to Filebase
     needs: [plan, build]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build.result != 'failure' }}
     runs-on: ubuntu-latest
@@ -95,8 +96,9 @@ jobs:
           EDITION: ${{ needs.plan.outputs.seed }}
           IPFS_PIN_SERVICE_URL: https://api.filebase.io/v1/ipfs
           IPFS_PIN_SERVICE_TOKEN: ${{ secrets.FILEBASE_API_TOKEN }}
-          # A pack is up to 2 GiB; the service fetches it from this runner through NAT.
-          IPFS_PIN_TIMEOUT_S: "5400"
+          IPFS_RPC_IMPORT_URL: https://rpc.filebase.io
+          # Per pack: one upload of at most 1.8 GiB, then the pin of blocks Filebase holds.
+          IPFS_PIN_TIMEOUT_S: "2700"
         run: |
           chmod +x "$RUNNER_TEMP/bin/flightbag"
           export FLIGHTBAG_BIN="$RUNNER_TEMP/bin/flightbag" WORK_DIR="$RUNNER_TEMP/work"

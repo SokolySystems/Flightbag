@@ -9,10 +9,11 @@
 #   build <date>     copies every pack missing from Release `terrain-<date>` out of the upstream
 #                    (`flightbag terrain-build`) and uploads it with its companions and record,
 #                    then the edition marker once every pack of the plan is there
-#   seed <date>      serves each pack the pinning service lacks from a throwaway node until the
-#                    service holds it, uploads the pinned marker once it holds all of them, then
-#                    drops this command's pins of older editions the live manifest no longer
-#                    lists; run daily, so a superseded edition goes once the publisher drops it
+#   seed <date>      pushes each pack the pinning service lacks as a CAR, within the time
+#                    budget, uploads the pinned marker once it holds all of them, then drops the
+#                    pins of older editions' packs the live manifest no longer lists; run daily,
+#                    so an edition completes over several runs and a superseded one goes once
+#                    the publisher drops it
 #   alarm            fails when the upstream's posting is ALARM_DAYS old and still not listable
 #
 # The plan records the upstream ETag, and every read of a build is checked against it: an
@@ -31,7 +32,7 @@
 #   LIVE_MANIFEST_URL        seed: deployed rolling manifest; without it no pin is removed
 #   NOW_UTC                  alarm: instant override YYYY-MM-DDTHH:MM:SSZ
 #   ALARM_DAYS               alarm: days a posting may take to be listed (default 14)
-#   IPFS_*                   seed: as for `scripts/ipfs-pin.sh`
+#   IPFS_*                   seed: as for `scripts/ipfs-pin.sh` and `scripts/ipfs-car.sh`
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -39,6 +40,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/scripts/terrain.sh"
 # shellcheck source=scripts/ipfs-pin.sh
 source "$ROOT/scripts/ipfs-pin.sh"
+# shellcheck source=scripts/ipfs-car.sh
+source "$ROOT/scripts/ipfs-car.sh"
 
 BIN="${FLIGHTBAG_BIN:-$ROOT/target/release/flightbag}"
 GH="${GH_BIN:-gh}"
@@ -171,36 +174,12 @@ write_edition_marker() {
   log "terrain $date: all $(jq '.files | length' "$WORK/$TERRAIN_EDITION_MARKER") packs are on $tag"
 }
 
-# Asks the service to hold `cid` from this run's node. A request left by an earlier run names
-# origins that are gone, so it is replaced rather than waited on.
-pin_from_node() {
-  local cid="$1" name="$2" earlier origins body request delegate deadline
-  earlier="$(psa GET "/pins?cid=$cid&status=queued,pinning,failed&limit=1" | jq -r '.results[0].requestid // empty')" || return 1
-  origins="$(kubo id --max-time 30 | jq -c '[.Addresses[]? | select(test("/(127\\.0\\.0\\.1|::1)/") | not)] | .[:20]')" || return 1
-  body="$(jq -cn --arg cid "$cid" --arg name "$name" --argjson origins "$origins" '{cid: $cid, name: $name, origins: $origins}')"
-  if [ -n "$earlier" ]; then
-    request="$(psa POST "/pins/$earlier" --data-binary "$body")" || return 1
-  else
-    request="$(psa POST /pins --data-binary "$body")" || return 1
-  fi
-  while IFS= read -r delegate; do
-    kubo "swarm/connect?arg=$(jq -rn --arg a "$delegate" '$a|@uri')" --max-time 30 >/dev/null 2>&1 || true
-  done < <(jq -r '.delegates[]?' <<<"$request")
-  deadline=$((SECONDS + IPFS_PIN_TIMEOUT_S))
-  while :; do
-    [ "$(jq -r '.pin.cid' <<<"$request")" = "$cid" ] || { warn "the pinning service answered for another CID than $cid"; return 1; }
-    case "$(jq -r '.status' <<<"$request")" in
-      pinned) return 0 ;;
-      failed) warn "the pinning service failed to pin $name ($cid)"; return 1 ;;
-    esac
-    [ "$SECONDS" -lt "$deadline" ] || { warn "the pinning service is still fetching $name ($cid)"; return 1; }
-    sleep "$IPFS_PIN_POLL_S"
-    request="$(psa GET "/pins/$(jq -r '.requestid' <<<"$request")")" || return 1
-  done
-}
-
+# Each run pushes as many packs as its time budget allows, as CARs (`ipfs_car_push`): the
+# service cannot fetch from a runner, which accepts no inbound connection. A pack the service
+# already holds costs one status request, so later runs carry on where this one stopped, and
+# one imported but not yet listed as pinned is confirmed by the next run.
 seed() {
-  local date="$1" tag="$TERRAIN_TAG_PREFIX$1" assets file sha cid got dir="$WORK/seed" held=0 total started="$SECONDS"
+  local date="$1" tag="$TERRAIN_TAG_PREFIX$1" assets file sha cid dir="$WORK/seed" held=0 total started="$SECONDS" outcome
   : "${IPFS_PIN_SERVICE_URL:?seed needs IPFS_PIN_SERVICE_URL}" "${IPFS_PIN_SERVICE_TOKEN:?seed needs IPFS_PIN_SERVICE_TOKEN}"
   IPFS_PIN_SERVICE_URL="${IPFS_PIN_SERVICE_URL%/}"
   assets="$(assets_of "$date")"
@@ -212,9 +191,6 @@ seed() {
   mkdir -p "$dir"
   "$GH" release download "$tag" -p "$TERRAIN_EDITION_MARKER" -D "$dir" --clobber >/dev/null
   total="$(jq '.files | length' "$dir/$TERRAIN_EDITION_MARKER")"
-  trap ipfs_teardown EXIT
-  ipfs_setup
-  [ -n "${IPFS_KUBO_RPC_URL:-}" ] || die "terrain $date: no node to serve the packs from"
   while IFS=$'\t' read -r file sha cid; do
     if psa_holds "$cid"; then
       held=$((held + 1))
@@ -226,16 +202,15 @@ seed() {
     fi
     "$GH" release download "$tag" -p "$file" -D "$dir" --clobber >/dev/null || die "terrain $date: downloading $file failed"
     [ "$(sha256_of "$dir/$file")" = "$sha" ] || die "terrain $date: $file on $tag does not match the edition marker"
-    got="$(kubo_add "$dir/$file" "$SEED_PIN_PREFIX$date/$file")" || die "terrain $date: importing $file failed"
-    [ "$got" = "$cid" ] || die "terrain $date: the node imported $file as $got, expected $cid"
-    log "terrain $date: serving $file ($cid) to the pinning service"
-    if pin_from_node "$cid" "$SEED_PIN_PREFIX$date/$file"; then
-      held=$((held + 1))
-    fi
-    # The runner's disk holds one pack at a time.
-    kubo "pin/rm?arg=$cid&recursive=true" --max-time 120 >/dev/null 2>&1 || true
-    kubo "repo/gc" --max-time 600 >/dev/null 2>&1 || true
+    outcome=0
+    ipfs_car_push "$dir/$file" "$cid" || outcome=$?
     rm -f "$dir/$file"
+    [ "$outcome" -ne 3 ] || die "terrain $date: the pinning service refused the token; nothing more is sent"
+    if [ "$outcome" -eq 0 ]; then
+      held=$((held + 1))
+    else
+      warn "terrain $date: the pinning service does not list $file ($cid) as pinned yet; the next run checks again"
+    fi
   done < <(jq -r '.files[] | [.file, .sha256_hex, .ipfs_cid] | @tsv' "$dir/$TERRAIN_EDITION_MARKER")
   log "terrain $date: the pinning service holds $held of $total packs"
   [ "$held" -eq "$total" ] || return 1
@@ -246,20 +221,34 @@ seed() {
   unpin_superseded "$date" "$dir"
 }
 
-# Drops this command's pins of editions before `date` whose packs the deployed manifest does not
-# list, so a client following the live manifest never loses its source.
+# Drops the pins of packs of editions before `date` that neither the deployed manifest nor this
+# edition lists, so a client following the live manifest never loses its source. A CAR import's
+# pin carries a name the service chooses, so packs are matched by CID against the edition
+# markers of the older terrain Releases; pins named by this command are matched by name too.
 unpin_superseded() {
-  local date="$1" dir="$2"
+  local date="$1" dir="$2" tag cid id name
   [ -n "${LIVE_MANIFEST_URL:-}" ] || { log "terrain: no live manifest given; no pin is removed"; return 0; }
   if ! curl -fsSL --max-time 60 "$LIVE_MANIFEST_URL" | jq -r '.entries[].ipfs_cid // empty' >"$dir/keep" 2>/dev/null; then
     warn "terrain: the live manifest is unreadable; no pin is removed"
     return 0
   fi
-  # Packs are copied byte for byte, so an unchanged pack keeps its CID across editions and may
-  # still be held under an older edition's pin.
+  # Packs are copied byte for byte, so an unchanged pack keeps its CID across editions.
   jq -r '.files[].ipfs_cid' "$dir/$TERRAIN_EDITION_MARKER" >>"$dir/keep"
   IPFS_PIN_PREFIX="$SEED_PIN_PREFIX"
   ipfs_unpin_expired "$date" "$dir/keep"
+  while IFS= read -r tag; do
+    [[ "${tag#"$TERRAIN_TAG_PREFIX"}" < "$date" ]] || continue
+    rm -rf "$dir/older"
+    "$GH" release download "$tag" -p "$TERRAIN_EDITION_MARKER" -D "$dir/older" --clobber >/dev/null 2>&1 || continue
+    while IFS= read -r cid; do
+      grep -qxF -- "$cid" "$dir/keep" && continue
+      while IFS=$'\t' read -r id name; do
+        log "terrain: unpinning $name ($cid) of $tag at the pinning service"
+        psa DELETE "/pins/$id" >/dev/null || warn "terrain: unpinning $cid of $tag failed"
+      done < <(psa GET "/pins?cid=$cid&status=queued,pinning,pinned,failed&limit=1000" \
+        | jq -r '.results[]? | [.requestid, .pin.name] | @tsv' || true)
+    done < <(jq -r '.files[].ipfs_cid' "$dir/older/$TERRAIN_EDITION_MARKER")
+  done < <(terrain_tags)
 }
 
 alarm() {
