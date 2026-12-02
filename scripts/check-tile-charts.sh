@@ -183,6 +183,8 @@ expect_json "$site/manifest.json" '[.entries[] | select(.authority == "faa_ifr_h
 expect_json "$site/manifest.json" '[.entries[] | select(.authority == "faa_ifr_high")][0] | .storage == "ipfs" and (.ipfs_cid | startswith("baf"))' \
     "a tile-service edition is listed by CID"
 expect_log '^build charts' 0 "the publisher must not build tile-service products"
+# The seed below writes the record itself; the one placed here for the publisher must not stand in for it.
+rm "$rel/ifr_high.pmtiles.pinned.json"
 
 # Seed: the PMTiles are pushed as a CAR and pinned by name; nothing is fetched from this runner,
 # and only this product's expired pins go.
