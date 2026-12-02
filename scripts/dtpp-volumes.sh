@@ -12,6 +12,10 @@ DTPP_VOLUME_MARKER="dtpp_volumes.upstream.json"
 # AERONAV_URL replaces the host so the guards can serve an edition from disk.
 dtpp_metafile_url() { echo "${AERONAV_URL:-https://aeronav.faa.gov}/d-tpp/$1/xml_data/d-TPP_Metafile.xml"; }
 
+# NASR 28-day subscription effective on `date` (YYYY-MM-DD), whose airport positions give each
+# volume manifest its `coverage`; NFDC_URL replaces the host as AERONAV_URL does.
+nasr_zip_url() { echo "${NFDC_URL:-https://nfdc.faa.gov}/webContent/28DaySub/28DaySubscription_Effective_$1.zip"; }
+
 # Bulk archive `letter` of the edition effective on `date` (YYYY-MM-DD): the FAA names them
 # after the effective date as YYMMDD and letters them from A.
 dtpp_bulk_zip_url() {

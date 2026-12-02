@@ -11,7 +11,8 @@ use sha2::{Digest, Sha256};
 use zip::ZipArchive;
 
 use super::{
-    DTPP_VOLUME_AUTHORITY, DTPP_VOLUME_MANIFEST_PREFIX, DtppVolume, split_volume, volume_title,
+    AirportPositions, DTPP_VOLUME_AUTHORITY, DTPP_VOLUME_MANIFEST_PREFIX, DtppVolume, split_volume,
+    volume_coverage, volume_title,
 };
 use crate::cycles::ResolvedCycle;
 use crate::dtpp::{
@@ -211,6 +212,9 @@ pub struct DtppVolumeEdition<'a> {
     pub out_dir: &'a Path,
     /// Largest pack before a volume is split.
     pub max_pack_bytes: u64,
+    /// Airport positions for each pack's `coverage`; without them every pack advertises
+    /// [`DEFAULT_DTPP_BOUNDS`]. The packs themselves are the same either way.
+    pub airports: Option<&'a AirportPositions>,
 }
 
 /// Manifest of one volume pack (`dtpp_volume.<slug>.json`).
@@ -357,6 +361,16 @@ fn write_volume_pack(
     }
     let sidecar = edition.out_dir.join(format!("{file}.sha256"));
     write_file(&sidecar, format!("{sha256_hex}  {file}\n").as_bytes())?;
+    let coverage = edition
+        .airports
+        .and_then(|positions| volume_coverage(volume, positions));
+    if let Some(unplaced) = coverage
+        .as_ref()
+        .map(|c| &c.unplaced)
+        .filter(|u| !u.is_empty())
+    {
+        tracing::warn!(volume = %volume.id, ?unplaced, "airports without a NASR position");
+    }
 
     let cycle = edition.cycle;
     let manifest = PublishedDtppVolumeManifest {
@@ -383,7 +397,8 @@ fn write_volume_pack(
             file,
             size_bytes,
             sha256_hex,
-            bounds: DEFAULT_DTPP_BOUNDS,
+            bounds: coverage.as_ref().map_or(DEFAULT_DTPP_BOUNDS, |c| c.bounds),
+            coverage: coverage.map(|c| c.boxes).unwrap_or_default(),
         },
         counts: DtppCounts {
             airports,

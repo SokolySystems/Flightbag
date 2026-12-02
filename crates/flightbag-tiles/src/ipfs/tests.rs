@@ -74,6 +74,7 @@ fn entry(authority: &str, file: &str, size_bytes: u64, sha256_hex: &str) -> Roll
         min_zoom: 0,
         max_zoom: 10,
         bounds: [-180.0, -90.0, 180.0, 90.0],
+        coverage: Vec::new(),
         storage: ArtifactStorage::Release,
         ipfs_cid: None,
         mirror_urls: Vec::new(),

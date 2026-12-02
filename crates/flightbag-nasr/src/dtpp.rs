@@ -103,6 +103,10 @@ pub struct DtppBinaryArtifact {
     pub sha256_hex: String,
     /// Geographic bounds `[min_lon, min_lat, max_lon, max_lat]`.
     pub bounds: [f64; 4],
+    /// Boxes `[west, south, east, north]` where the plates are, one or two per state, none
+    /// crossing the antimeridian; empty when unknown, and then only `bounds` says where.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coverage: Vec<[f64; 4]>,
 }
 
 /// Published JSON cycle manifest (`dtpp_faa_dtpp.json`) written alongside `dtpp_plates.bin`.
@@ -735,6 +739,7 @@ pub fn write_dtpp_pack(
             size_bytes,
             sha256_hex,
             bounds: compiled.bounds,
+            coverage: Vec::new(),
         },
         counts: compiled.counts.clone(),
     };

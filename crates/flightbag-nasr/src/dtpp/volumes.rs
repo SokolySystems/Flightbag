@@ -19,8 +19,10 @@ use quick_xml::events::Event;
 
 use super::{DtppCompileError, ParsedDtppRecord, attr_value, local_name};
 
+mod coverage;
 mod pack;
 
+pub use coverage::{AirportPositions, COVERAGE_PAD_DEG, VolumeCoverage, volume_coverage};
 pub use pack::{
     DtppPdfSource, DtppVolumeEdition, PdfFallback, PublishedDtppVolumeManifest,
     write_dtpp_volume_packs, write_fbdtpp01,
