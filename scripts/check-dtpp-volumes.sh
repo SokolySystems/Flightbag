@@ -6,8 +6,8 @@
 # full edition on time and intact: posting detection, the pack contents (STARs in, minimums
 # and deleted rows out, shared plates once), reproducible bytes, the split of a volume over the
 # limit, the marker uploaded last, the volume-list guard, the edition publisher listing exactly
-# the marked packs, the IPNS fold behind the `faa_dtpp` name, the Filebase seed (CAR push, per-pack pins,
-# seed-only reruns) and the alarm.
+# the marked packs, each volume's coverage boxes, the IPNS fold behind the `faa_dtpp` name, the
+# Filebase seed (CAR push, per-pack pins, seed-only reruns) and the alarm.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -85,6 +85,25 @@ for letter, names in (("A", plates[:4]), ("B", plates[4:])):
 PY
 post_edition() { python3 -I "$scratch/post_edition.py" "$aeronav" "$@"; }
 
+# post_nasr <date>: a NASR subscription built from the waypoint fixtures, which place KEWR (NJ)
+# but neither KLGA nor KAUS, so NE-2 gets an NJ box only and SC-5 none.
+nfdc="$scratch/nfdc"
+post_nasr() {
+    python3 -I - "$nfdc/webContent/28DaySub/28DaySubscription_Effective_$1.zip" \
+        "$root/crates/flightbag-nasr/src/waypoints/fixtures" <<'PY'
+import io, sys, zipfile
+from pathlib import Path
+out, fixtures = Path(sys.argv[1]), Path(sys.argv[2])
+out.parent.mkdir(parents=True, exist_ok=True)
+inner = io.BytesIO()
+with zipfile.ZipFile(inner, "w") as z:
+    for table in ("APT_BASE", "APT_RWY", "APT_RWY_END", "NAV_BASE", "FIX_BASE"):
+        z.write(fixtures / f"{table}.csv", f"{table}.csv")
+with zipfile.ZipFile(out, "w") as z:
+    z.writestr("CSV_Data/26_Nov_2026_CSV.zip", inner.getvalue())
+PY
+}
+
 # run_volumes <now> [VAR=value ...] <command> [argument]
 run_volumes() {
     local now="$1" settings=()
@@ -97,7 +116,7 @@ run_volumes() {
     : >"$scratch/output"
     env FLIGHTBAG_BIN="$real_bin" GH_BIN="$scratch/gh.sh" REPO_SLUG="example/flightbag" \
         WORK_DIR="$scratch/work" NOW_UTC="$now" GITHUB_OUTPUT="$scratch/output" \
-        AERONAV_URL="file://$aeronav" DTPP_BUILD_FLAGS="--skip-qa-floors --max-fetches 0" \
+        AERONAV_URL="file://$aeronav" NFDC_URL="file://$nfdc" DTPP_BUILD_FLAGS="--skip-qa-floors --max-fetches 0" \
         ${settings[@]+"${settings[@]}"} "$root/scripts/publish-dtpp-volumes.sh" "$@" >"$scratch/run.log" 2>&1
 }
 show() { cat "$scratch/run.log" >&2 || true; }
@@ -136,6 +155,7 @@ grep -qx 'editions=2026-11-26' "$scratch/output" || { show; fail "only an editio
 if run_volumes "$now" build 2026-11-26; then fail "a first edition must need ACCEPT_VOLUME_CHANGE"; fi
 expect_log '^upload ' 0 "a refused edition must upload nothing"
 grep -q 'downloading' "$scratch/run.log" && { show; fail "a first edition refused for lack of a baseline must download nothing"; }
+post_nasr 2026-11-26
 run_volumes "$now" ACCEPT_VOLUME_CHANGE=true build 2026-11-26 || { show; fail "accepted first build failed"; }
 [ "$(grep '^upload ' "$FAKE_LOG" | tail -n 1)" = "upload airac-2026-11-26 $marker" ] || { cat "$FAKE_LOG" >&2; fail "the marker must be uploaded last"; }
 expect_log "^upload airac-2026-11-26 $marker\$" 1 "the marker must be uploaded once, after every pack"
@@ -158,11 +178,19 @@ ROWS
 cmp -s "$scratch/ne-2.rows" "$scratch/ne-2.expected" || { diff "$scratch/ne-2.expected" "$scratch/ne-2.rows" >&2; fail "NE-2 must hold STARs and no minimums or deleted rows, in a stable order"; }
 expect_json "$cur/dtpp_volume.ne-2.json" '.counts == {airports: 2, plate_records: 5, unique_pdfs: 4}' \
     "a plate two airports share must be packed once"
+expect_json "$cur/dtpp_volume.ne-2.json" '.dtpp_binary.coverage == [[-74.369, 40.492, -73.968, 40.893]]
+    and .dtpp_binary.bounds == [-74.369, 40.492, -73.968, 40.893]' \
+    "a volume gets a box per state around its placed airports, and bounds around the boxes"
+expect_json "$cur/dtpp_volume.sc-5.json" '(.dtpp_binary | has("coverage") | not) and .dtpp_binary.bounds == [-179.9, 17.5, -64.0, 71.6]' \
+    "a volume with no placed airport keeps the national bounds and lists no coverage"
 [ ! -e "$scratch/work/dtpp-volumes/2026-11-26" ] || fail "a published build must leave no scratch behind"
 
 # --- 5. Reproducibility and listed editions --------------------------------------------------
+# Without the NASR archive the manifests lose their coverage, and the packs stay the same.
+rm -rf "$nfdc"
 run_volumes "$now" DRY_RUN=true build 2026-11-26 || { show; fail "an identical rebuild must pass its dry run"; }
 grep -q 'byte-identical' "$scratch/run.log" || { show; fail "the dry run must report the comparison"; }
+grep -q 'volume manifests get no coverage' "$scratch/run.log" || { show; fail "a missing NASR archive must be reported"; }
 expect_log '^upload ' 0 "a dry run must upload nothing"
 [ ! -e "$scratch/work/dtpp-volumes/2026-11-26/upstream/DDTPPA.zip" ] || fail "the archives must be deleted once packed"
 post_edition 2612 2026-11-26 reposted
@@ -199,6 +227,11 @@ for product in nasr waypoints cifp dtpp; do
     for date in 2026-11-26 2026-12-24; do post "$product-$date" "first posting"; done
 done
 manifest="$scratch/work/manifest.json"
+# The rolling manifest carries a volume's coverage beside its bounds.
+run_publisher "$now" || { show; fail "the edition publisher failed"; }
+expect_json "$manifest" '[.entries[] | select(.authority == "faa_dtpp_volume" and .effective_date == "2026-11-26") | [.file, .coverage]]
+    == [["dtpp-ne-2.bin", [[-74.369, 40.492, -73.968, 40.893]]], ["dtpp-sc-5.bin", null]]' \
+    "the edition publisher must pass each volume's coverage through"
 # An upload still in progress (no marker yet) is not listed.
 mv "$upc/$marker" "$scratch/marker.held"
 run_publisher "$now" || { show; fail "the edition publisher failed"; }

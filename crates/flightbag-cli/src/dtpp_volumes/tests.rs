@@ -22,6 +22,8 @@ fn parses_every_flag_and_repeated_zips_in_order() {
         "1000",
         "--max-fetches",
         "0",
+        "--nasr-zip",
+        "nasr.zip",
         "--skip-qa-floors",
     ]))
     .unwrap();
@@ -36,6 +38,7 @@ fn parses_every_flag_and_repeated_zips_in_order() {
     assert_eq!(parsed.max_fetches, 0);
     assert!(parsed.skip_qa_floors);
     assert_eq!(parsed.cache_dir, PathBuf::from("data/cache"));
+    assert_eq!(parsed.nasr_zip, Some(PathBuf::from("nasr.zip")));
 }
 
 #[test]
