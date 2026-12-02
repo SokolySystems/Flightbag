@@ -288,17 +288,18 @@ fn copy_tiles(
         let data = reader.tile(run)?;
         let end = run.tile_id + u64::from(run.run_length);
         if sampled.insert(run.offset) && (sampled.len() as u64 - 1).is_multiple_of(stride) {
-            let coord = TileCoord::from(TileId::new(run.tile_id).ok_or_else(|| {
-                TerrainError::Format(format!("tile ID {} is out of range", run.tile_id))
-            })?);
+            let coord = TileCoord::from(
+                TileId::new(run.tile_id)
+                    .map_err(|e| TerrainError::Format(format!("tile ID {}: {e}", run.tile_id)))?,
+            );
             elevation.add(&pack.slug, (coord.z(), coord.x(), coord.y()), &data)?;
         }
         push_span(&mut spans, run.tile_id, end, &data);
         for id in run.tile_id..end {
-            let tile_id = TileId::new(id)
-                .ok_or_else(|| TerrainError::Format(format!("tile ID {id} is out of range")))?;
+            let tile_id =
+                TileId::new(id).map_err(|e| TerrainError::Format(format!("tile ID {id}: {e}")))?;
             writer
-                .add_raw_tile(TileCoord::from(tile_id), &data)
+                .add_tile(TileCoord::from(tile_id), &data)
                 .map_err(writer_error)?;
             tiles += 1;
         }
