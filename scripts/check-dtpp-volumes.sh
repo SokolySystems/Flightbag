@@ -325,6 +325,20 @@ if run_volumes "$now" "${seed_env[@]}" seed 2026-12-24; then fail "a pack that d
 grep -q "$first does not match" "$scratch/run.log" || { show; fail "the mismatching pack must be named"; }
 \cp -f "$scratch/pack.bak" "$upc/$first"
 
+# Without a name, an import's pin keeps the name Filebase gives it, the bare CID, for a caller
+# whose retention matches pins by CID.
+printf 'unnamed import' >"$scratch/unnamed.bin"
+unnamed="$("$real_bin" ipfs-cid "$scratch/unnamed.bin" | jq -r '.[0].cid')"
+: >"$provider/log"
+env "${seed_env[@]}" bash -c 'set -euo pipefail; log() { echo "==> $*" >&2; }; warn() { echo "warning: $*" >&2; }
+    source "$1/scripts/ipfs-pin.sh"; source "$1/scripts/ipfs-car.sh"; ipfs_car_push "$2" "$3"' _ "$root" "$scratch/unnamed.bin" "$unnamed" \
+    2>"$scratch/run.log" || { show; fail "ipfs_car_push without a name failed"; }
+grep -q '==> IPFS: imported {"Cid":{"/":"'"$unnamed"'"}' "$scratch/run.log" || { show; fail "an import must log the Root the service reports"; }
+grep -q 'psa replace' "$provider/log" && { cat "$provider/log" >&2; fail "an unnamed import's pin must keep the service's name"; }
+curl -fsS -H "Authorization: Bearer test-token" "$psa/pins?cid=$unnamed&status=pinned" \
+    | jq -e --arg c "$unnamed" '.count == 1 and .results[0].pin.name == $c' >/dev/null \
+    || fail "an unnamed import must be pinned once, under its bare CID"
+
 # Once 2026-12-24 has expired, retention removes every pin the seed made for it, renamed
 # import pins included, and leaves no pin of its packs behind.
 : >"$provider/log"
