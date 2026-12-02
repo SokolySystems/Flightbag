@@ -225,7 +225,7 @@ pub fn fingerprint_local_dtpp_metafile(
             url: xml_path.display().to_string(),
         });
     }
-    let sha256_hex = format!("{:x}", Sha256::digest(&bytes));
+    let sha256_hex = flightbag_core::lower_hex(&Sha256::digest(&bytes));
     let filename = xml_path
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
@@ -272,7 +272,7 @@ pub fn fetch_dtpp_metafile(
             path: dest.clone(),
             source,
         })?;
-        let actual = format!("{:x}", Sha256::digest(&bytes));
+        let actual = flightbag_core::lower_hex(&Sha256::digest(&bytes));
         if actual != recorded {
             return Err(FetchError::ChecksumMismatch {
                 path: dest,
@@ -316,7 +316,7 @@ pub fn fetch_dtpp_metafile(
     if body.is_empty() {
         return Err(FetchError::EmptyBody { url });
     }
-    let sha256_hex = format!("{:x}", Sha256::digest(&body));
+    let sha256_hex = flightbag_core::lower_hex(&Sha256::digest(&body));
     let part = dest.with_file_name(format!("{filename}.part"));
     fs::write(&part, &body).map_err(|source| FetchError::Io {
         path: part.clone(),
@@ -587,7 +587,7 @@ pub fn compile_dtpp_records(
             .get(name)
             .ok_or_else(|| DtppCompileError::Encode(format!("missing PDF buffer for {name}")))?;
         let length = bytes.len() as u64;
-        let sha256_hex = format!("{:x}", Sha256::digest(bytes));
+        let sha256_hex = flightbag_core::lower_hex(&Sha256::digest(bytes));
         meta_by_name.insert(name.clone(), (next_offset, length, sha256_hex));
         next_offset = next_offset.saturating_add(length);
         pdf_blobs.push(bytes.clone());
@@ -671,7 +671,7 @@ pub fn write_dtpp_pack(
 ) -> Result<(EditionManifest, PublishedDtppManifest), DtppCompileError> {
     let bin_bytes = encode_dtpp_binary(compiled)?;
     let size_bytes = bin_bytes.len() as u64;
-    let sha256_hex = format!("{:x}", Sha256::digest(&bin_bytes));
+    let sha256_hex = flightbag_core::lower_hex(&Sha256::digest(&bin_bytes));
 
     if let Some(parent) = bin_path.parent() {
         fs::create_dir_all(parent).map_err(|source| DtppCompileError::Io {

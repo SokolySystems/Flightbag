@@ -220,3 +220,9 @@ fn cifp_airway_expansion_respects_segment_breaks_and_procedure_seam_dedup() {
     let with_missed = r22.assemble_legs(Some("PIYIN"), None, true);
     assert_eq!(with_missed.len(), 5);
 }
+
+#[test]
+fn lower_hex_writes_two_lowercase_digits_per_byte() {
+    assert_eq!(crate::lower_hex(&[0x00, 0x0f, 0xab, 0xff]), "000fabff");
+    assert_eq!(crate::lower_hex(&[]), String::new());
+}

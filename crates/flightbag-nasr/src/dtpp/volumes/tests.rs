@@ -225,7 +225,10 @@ fn writes_one_reproducible_pack_per_volume_with_shared_plates_once() {
     for entry in &catalog {
         let blob = &bytes[base + entry.rel_offset as usize..][..entry.length as usize];
         assert!(blob.starts_with(b"%PDF-"));
-        assert_eq!(format!("{:x}", Sha256::digest(blob)), entry.sha256_hex);
+        assert_eq!(
+            flightbag_core::lower_hex(&Sha256::digest(blob)),
+            entry.sha256_hex
+        );
     }
     let sidecar = fs::read_to_string(fx.dir.join("one/dtpp-ne-2.bin.sha256")).unwrap();
     assert_eq!(
@@ -263,7 +266,7 @@ fn streamed_pack_equals_the_in_memory_encoder() {
     let expected = encode_dtpp_binary(&compiled).unwrap();
     assert_eq!(fs::read(&path).unwrap(), expected);
     assert_eq!(size, expected.len() as u64);
-    assert_eq!(sha, format!("{:x}", Sha256::digest(&expected)));
+    assert_eq!(sha, flightbag_core::lower_hex(&Sha256::digest(&expected)));
     drop(fs::remove_dir_all(&fx.dir));
 }
 
