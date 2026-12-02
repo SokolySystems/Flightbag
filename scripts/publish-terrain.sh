@@ -4,17 +4,27 @@
 # so a run that ends early loses at most the pack it was working on:
 #
 #   pending          prints `edition=<date>` (to $GITHUB_OUTPUT too) when the upstream's
-#                    current posting is not yet pinned in full, `edition=` otherwise, and
-#                    `seed=<date>` of that posting either way
-#   build <date>     copies every pack missing from Release `terrain-<date>` out of the upstream
-#                    (`flightbag terrain-build`) and uploads it with its companions and record,
-#                    then the edition marker once every pack of the plan is there
-#   seed <date>      pushes each pack the pinning service lacks as a CAR, within the time
-#                    budget, uploads the pinned marker once it holds all of them, then drops the
-#                    pins of older editions' packs the live manifest no longer lists; run daily,
-#                    so an edition completes over several runs and a superseded one goes once
-#                    the publisher drops it
+#                    current posting is not yet pinned in full, `edition=` otherwise,
+#                    `seed=<date>` of that posting either way, and `shards=[0,…]`, the
+#                    TERRAIN_SHARDS shard numbers; the plan stays in $WORK/plan.json
+#   open <date>      creates Release `terrain-<date>` with its plan, before the shards start
+#   build <date>     copies every pack of this shard missing from Release `terrain-<date>` out
+#                    of the upstream (`flightbag terrain-build`) and uploads it with its
+#                    companions and record
+#   finish-build <date>  uploads the edition marker once every pack of the plan is there; the
+#                    only command that writes it, run after every shard's build
+#   seed <date>      pushes each pack of this shard the pinning service lacks as a CAR, within
+#                    the time budget
+#   finish-seed <date>  uploads the pinned marker once the service holds every pack, the only
+#                    command that writes it, then drops the pins of older editions' packs the
+#                    live manifest no longer lists; run daily after every shard's seed, so an
+#                    edition completes over several runs and a superseded one goes once the
+#                    publisher drops it
 #   alarm            fails when the upstream's posting is ALARM_DAYS old and still not listable
+#
+# `build` and `seed` work on shard TERRAIN_SHARD of TERRAIN_SHARDS (`terrain_shard_slugs`), so
+# several runners share an edition: each uploads only its own packs' assets, and the markers,
+# which name every pack, come from the finish commands alone.
 #
 # The plan records the upstream ETag, and every read of a build is checked against it: an
 # edition never mixes two postings. A posting that changes under an unfinished edition stops
@@ -27,6 +37,9 @@
 #   TERRAIN_SOURCE_URL       upstream planet                   (default Mapterhorn's planet.pmtiles)
 #   TERRAIN_ATTRIBUTION_URL  upstream source list, kept on the Release
 #   TERRAIN_MAX_PACK_BYTES   build: largest pack (CLI default otherwise)
+#   TERRAIN_PLAN             build/seed/finish-*: the plan `pending` wrote, instead of planning again
+#   TERRAIN_SHARD, TERRAIN_SHARDS  build/seed: this shard and the shard count (default 0 of 1);
+#                            pending: the shard count to emit
 #   TERRAIN_BUDGET_S         build/seed: no further pack is started after this many seconds
 #                            (default 16200, leaving a 6-hour job time to finish the pack at hand)
 #   LIVE_MANIFEST_URL        seed: deployed rolling manifest; without it no pin is removed
@@ -49,6 +62,10 @@ WORK="${WORK_DIR:-dist}/terrain"
 SOURCE="${TERRAIN_SOURCE_URL:-https://download.mapterhorn.com/planet.pmtiles}"
 ATTRIBUTION_URL="${TERRAIN_ATTRIBUTION_URL:-https://download.mapterhorn.com/attribution.json}"
 BUDGET_S="${TERRAIN_BUDGET_S:-16200}"
+SHARD="${TERRAIN_SHARD:-0}"
+SHARDS="${TERRAIN_SHARDS:-1}"
+[[ "$SHARDS" =~ ^[1-9][0-9]*$ && "$SHARD" =~ ^[0-9]+$ && "$SHARD" -lt "$SHARDS" ]] \
+  || { echo "error: shard $SHARD of $SHARDS is not a shard" >&2; exit 1; }
 SEED_PIN_PREFIX="flightbag-terrain-"
 DRY_RUN=false
 export GH_REPO="${REPO_SLUG:-${GITHUB_REPOSITORY:?set REPO_SLUG or GITHUB_REPOSITORY}}"
@@ -77,16 +94,31 @@ plan_upstream() {
   jq -r '.edition' "$WORK/plan.json"
 }
 
+# The plan `pending` wrote (TERRAIN_PLAN), or a fresh one; prints its date either way.
+load_plan() {
+  if [ -n "${TERRAIN_PLAN:-}" ]; then
+    mkdir -p "$WORK"
+    [ "$TERRAIN_PLAN" -ef "$WORK/plan.json" ] || cp "$TERRAIN_PLAN" "$WORK/plan.json"
+    jq -r '.edition' "$WORK/plan.json"
+  else
+    plan_upstream
+  fi
+}
+
+# Slugs of this run's shard of the plan.
+shard_slugs() { terrain_shard_slugs "$WORK/plan.json" "$SHARD" "$SHARDS"; }
+
 pending() {
-  local edition="" posting
+  local edition="" posting shards
   posting="$(plan_upstream)"
   edition="$posting"
   if has_line "$(assets_of "$edition")" "$TERRAIN_PINNED_MARKER"; then
     log "terrain $edition: complete and pinned"
     edition=""
   fi
-  printf 'edition=%s\nseed=%s\n' "$edition" "$posting"
-  [ -z "${GITHUB_OUTPUT:-}" ] || printf 'edition=%s\nseed=%s\n' "$edition" "$posting" >>"$GITHUB_OUTPUT"
+  shards="$(jq -cn --argjson n "$SHARDS" '[range($n)]')"
+  printf 'edition=%s\nseed=%s\nshards=%s\n' "$edition" "$posting" "$shards"
+  [ -z "${GITHUB_OUTPUT:-}" ] || printf 'edition=%s\nseed=%s\nshards=%s\n' "$edition" "$posting" "$shards" >>"$GITHUB_OUTPUT"
 }
 
 # Creates the edition's Release with its plan, or checks that the plan it carries is the one
@@ -115,8 +147,9 @@ open_edition() {
 }
 
 build() {
-  local date="$1" tag="$TERRAIN_TAG_PREFIX$1" assets etag slug file tiles out record built started="$SECONDS"
-  [ "$(plan_upstream)" = "$date" ] || die "terrain $date: upstream now posts $(jq -r '.edition' "$WORK/plan.json")"
+  local date="$1" tag="$TERRAIN_TAG_PREFIX$1" assets etag slug file tiles out record built started="$SECONDS" mine
+  [ "$(load_plan)" = "$date" ] || die "terrain $date: upstream now posts $(jq -r '.edition' "$WORK/plan.json")"
+  mine="$(shard_slugs)"
   assets="$(assets_of "$date")"
   open_edition "$date" "$assets"
   if has_line "$assets" "$TERRAIN_EDITION_MARKER"; then
@@ -126,7 +159,7 @@ build() {
   etag="$(jq -r '.upstream.etag' "$WORK/plan.json")"
   out="$WORK/build"
   while IFS=$'\t' read -r slug file tiles; do
-    if has_line "$assets" "terrain.$slug.json"; then
+    if ! has_line "$mine" "$slug" || has_line "$assets" "terrain.$slug.json"; then
       continue
     fi
     if [ "$((SECONDS - started))" -ge "$BUDGET_S" ]; then
@@ -149,6 +182,24 @@ build() {
     "$GH" release upload "$tag" "$record" --clobber
   done < <(jq -r '.packs[] | [.slug, .file, .tiles] | @tsv' "$WORK/plan.json")
   rm -rf "$out"
+  log "terrain $date: shard $SHARD of $SHARDS has every pack on $tag"
+}
+
+finish_build() {
+  local date="$1" tag="$TERRAIN_TAG_PREFIX$1" assets missing
+  [ "$(load_plan)" = "$date" ] || die "terrain $date: upstream now posts $(jq -r '.edition' "$WORK/plan.json")"
+  assets="$(assets_of "$date")"
+  if has_line "$assets" "$TERRAIN_EDITION_MARKER"; then
+    log "terrain $date: every pack is on $tag"
+    return 0
+  fi
+  missing="$(jq -r '.packs[].slug' "$WORK/plan.json" | while IFS= read -r slug; do
+    has_line "$assets" "terrain.$slug.json" || echo "$slug"
+  done)"
+  if [ -n "$missing" ]; then
+    log "terrain $date: $(grep -c . <<<"$missing") packs are not on $tag yet; a later run adds them"
+    return 0
+  fi
   write_edition_marker "$date"
 }
 
@@ -179,7 +230,7 @@ write_edition_marker() {
 # already holds costs one status request, so later runs carry on where this one stopped, and
 # one imported but not yet listed as pinned is confirmed by the next run.
 seed() {
-  local date="$1" tag="$TERRAIN_TAG_PREFIX$1" assets file sha cid dir="$WORK/seed" held=0 total started="$SECONDS" outcome
+  local date="$1" tag="$TERRAIN_TAG_PREFIX$1" assets file sha cid dir="$WORK/seed" held=0 total started="$SECONDS" outcome mine
   : "${IPFS_PIN_SERVICE_URL:?seed needs IPFS_PIN_SERVICE_URL}" "${IPFS_PIN_SERVICE_TOKEN:?seed needs IPFS_PIN_SERVICE_TOKEN}"
   IPFS_PIN_SERVICE_URL="${IPFS_PIN_SERVICE_URL%/}"
   assets="$(assets_of "$date")"
@@ -187,10 +238,12 @@ seed() {
     log "terrain $date: not every pack is on $tag yet; nothing to seed"
     return 0
   fi
+  [ "$(load_plan)" = "$date" ] || die "terrain $date: upstream now posts $(jq -r '.edition' "$WORK/plan.json")"
+  mine="$(shard_slugs | jq -R . | jq -sc .)"
   rm -rf "$dir"
   mkdir -p "$dir"
   "$GH" release download "$tag" -p "$TERRAIN_EDITION_MARKER" -D "$dir" --clobber >/dev/null
-  total="$(jq '.files | length' "$dir/$TERRAIN_EDITION_MARKER")"
+  total="$(jq --argjson mine "$mine" '[.files[] | select(.slug as $s | $mine | index($s))] | length' "$dir/$TERRAIN_EDITION_MARKER")"
   while IFS=$'\t' read -r file sha cid; do
     if psa_holds "$cid"; then
       held=$((held + 1))
@@ -211,7 +264,28 @@ seed() {
     else
       warn "terrain $date: the pinning service does not list $file ($cid) as pinned yet; the next run checks again"
     fi
-  done < <(jq -r '.files[] | [.file, .sha256_hex, .ipfs_cid] | @tsv' "$dir/$TERRAIN_EDITION_MARKER")
+  done < <(jq -r --argjson mine "$mine" '.files[] | select(.slug as $s | $mine | index($s)) | [.file, .sha256_hex, .ipfs_cid] | @tsv' \
+    "$dir/$TERRAIN_EDITION_MARKER")
+  log "terrain $date: the pinning service holds $held of shard $SHARD's $total packs"
+  [ "$held" -eq "$total" ]
+}
+
+finish_seed() {
+  local date="$1" tag="$TERRAIN_TAG_PREFIX$1" assets cid dir="$WORK/seed" held=0 total
+  : "${IPFS_PIN_SERVICE_URL:?finish-seed needs IPFS_PIN_SERVICE_URL}" "${IPFS_PIN_SERVICE_TOKEN:?finish-seed needs IPFS_PIN_SERVICE_TOKEN}"
+  IPFS_PIN_SERVICE_URL="${IPFS_PIN_SERVICE_URL%/}"
+  assets="$(assets_of "$date")"
+  if ! has_line "$assets" "$TERRAIN_EDITION_MARKER"; then
+    log "terrain $date: not every pack is on $tag yet; nothing is pinned in full"
+    return 0
+  fi
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  "$GH" release download "$tag" -p "$TERRAIN_EDITION_MARKER" -D "$dir" --clobber >/dev/null
+  total="$(jq '.files | length' "$dir/$TERRAIN_EDITION_MARKER")"
+  while IFS= read -r cid; do
+    if psa_holds "$cid"; then held=$((held + 1)); fi
+  done < <(jq -r '.files[].ipfs_cid' "$dir/$TERRAIN_EDITION_MARKER")
   log "terrain $date: the pinning service holds $held of $total packs"
   [ "$held" -eq "$total" ] || return 1
   if ! has_line "$assets" "$TERRAIN_PINNED_MARKER"; then
@@ -269,7 +343,14 @@ alarm() {
 case "${1:-}" in
   pending) pending ;;
   build) build "${2:?usage: publish-terrain.sh build <date>}" ;;
+  open)
+    date="${2:?usage: publish-terrain.sh open <date>}"
+    [ "$(load_plan)" = "$date" ] || die "terrain $date: upstream now posts $(jq -r '.edition' "$WORK/plan.json")"
+    open_edition "$date" "$(assets_of "$date")"
+    ;;
+  finish-build) finish_build "${2:?usage: publish-terrain.sh finish-build <date>}" ;;
   seed) seed "${2:?usage: publish-terrain.sh seed <date>}" ;;
+  finish-seed) finish_seed "${2:?usage: publish-terrain.sh finish-seed <date>}" ;;
   alarm) alarm ;;
-  *) die "usage: publish-terrain.sh pending | build <date> | seed <date> | alarm" ;;
+  *) die "usage: publish-terrain.sh pending | open <date> | build <date> | finish-build <date> | seed <date> | finish-seed <date> | alarm" ;;
 esac

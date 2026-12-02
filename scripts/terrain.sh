@@ -12,6 +12,18 @@ TERRAIN_PLAN_ASSET="terrain-plan.json"
 TERRAIN_EDITION_MARKER="terrain-edition.json"
 TERRAIN_PINNED_MARKER="terrain-pinned.json"
 
+# Slugs of shard `k` of `n` of the plan at `plan`, one per line. Packs go, largest first (by
+# upstream tile bytes, slug breaking ties), to the shard holding the fewest bytes so far, so the
+# shards differ by less than one pack; every pack lands in exactly one shard.
+terrain_shard_slugs() {
+  jq -r --argjson k "$2" --argjson n "$3" '
+    reduce (.packs | sort_by(-.tile_bytes, .slug))[] as $p
+      ([range($n)] | map({bytes: 0, slugs: []});
+       (to_entries | min_by(.value.bytes) | .key) as $i
+       | .[$i].bytes += $p.tile_bytes | .[$i].slugs += [$p.slug])
+    | .[$k].slugs[]' "$1"
+}
+
 # Terrain Release tags, newest first. The asset list is read whole: `grep` closing the pipe
 # early would fail it under pipefail.
 terrain_tags() {
