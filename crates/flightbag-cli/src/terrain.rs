@@ -220,7 +220,7 @@ fn http_date(value: &str) -> Result<String, CliError> {
 
 fn posting_sha(archive: &Archive<'_>) -> Result<String, CliError> {
     let bytes = archive.posting_bytes()?;
-    Ok(format!("{:x}", Sha256::digest(&bytes)))
+    Ok(flightbag_core::lower_hex(&Sha256::digest(&bytes)))
 }
 
 pub fn run_terrain_plan(args: &TerrainArgs) -> Result<(), CliError> {

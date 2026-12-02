@@ -433,7 +433,7 @@ fn download_to_part(
             url: url.to_owned(),
         });
     }
-    Ok((total, format!("{:x}", hasher.finalize())))
+    Ok((total, flightbag_core::lower_hex(&hasher.finalize())))
 }
 
 fn hash_file(path: &Path) -> Result<(u64, String), FetchError> {
@@ -457,7 +457,7 @@ fn hash_file(path: &Path) -> Result<(u64, String), FetchError> {
             total = total.saturating_add(read_len as u64);
         }
     }
-    Ok((total, format!("{:x}", hasher.finalize())))
+    Ok((total, flightbag_core::lower_hex(&hasher.finalize())))
 }
 
 fn sidecar_path(dest: &Path) -> PathBuf {

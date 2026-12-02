@@ -225,7 +225,10 @@ fn writes_one_reproducible_pack_per_volume_with_shared_plates_once() {
     for entry in &catalog {
         let blob = &bytes[base + entry.rel_offset as usize..][..entry.length as usize];
         assert!(blob.starts_with(b"%PDF-"));
-        assert_eq!(format!("{:x}", Sha256::digest(blob)), entry.sha256_hex);
+        assert_eq!(
+            flightbag_core::lower_hex(&Sha256::digest(blob)),
+            entry.sha256_hex
+        );
     }
     let sidecar = fs::read_to_string(fx.dir.join("one/dtpp-ne-2.bin.sha256")).unwrap();
     assert_eq!(
@@ -263,7 +266,7 @@ fn streamed_pack_equals_the_in_memory_encoder() {
     let expected = encode_dtpp_binary(&compiled).unwrap();
     assert_eq!(fs::read(&path).unwrap(), expected);
     assert_eq!(size, expected.len() as u64);
-    assert_eq!(sha, format!("{:x}", Sha256::digest(&expected)));
+    assert_eq!(sha, flightbag_core::lower_hex(&Sha256::digest(&expected)));
     drop(fs::remove_dir_all(&fx.dir));
 }
 
@@ -393,4 +396,26 @@ fn pacific_territories_get_their_own_codes_not_the_metafile_placeholder() {
     fs::remove_file(&path).unwrap();
     let territory = volumes.iter().find(|v| v.id == "SC-5").unwrap();
     assert_eq!(territory.states(), ["GU"]);
+}
+
+#[test]
+fn entity_references_and_prefixed_names_parse_as_before() {
+    // The XML reader hands text, entity references and names to the parser separately; a chart
+    // name with `&amp;` and a namespace-prefixed attribute must read exactly as written.
+    let xml = METAFILE
+        .replace("PHLBO FOUR", "PHLBO FOUR &amp; &lt;ALT&gt;")
+        .replace(r#"apt_ident="AUS""#, r#"x:apt_ident="AUS""#);
+    assert_ne!(xml, METAFILE);
+    let path = std::env::temp_dir().join(format!("dtpp-entities-{}.xml", std::process::id()));
+    fs::write(&path, xml).unwrap();
+    let volumes = parse_dtpp_volumes(&path, "2612").unwrap();
+    fs::remove_file(&path).unwrap();
+    let names: Vec<&str> = volumes
+        .iter()
+        .flat_map(|v| v.records.iter())
+        .map(|r| r.record.chart_name.as_str())
+        .collect();
+    assert!(names.contains(&"PHLBO FOUR & <ALT>"), "{names:?}");
+    let austin = volumes.iter().find(|v| v.id == "SC-5").unwrap();
+    assert_eq!(austin.records[0].record.airport_ident, "KAUS");
 }

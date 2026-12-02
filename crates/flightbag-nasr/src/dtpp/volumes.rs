@@ -17,7 +17,7 @@ use std::path::Path;
 use quick_xml::Reader;
 use quick_xml::events::Event;
 
-use super::{DtppCompileError, ParsedDtppRecord, attr_value, local_name_bytes};
+use super::{DtppCompileError, ParsedDtppRecord, attr_value, local_name};
 
 mod pack;
 
@@ -132,19 +132,19 @@ pub fn parse_dtpp_volumes(
         match reader.read_event_into(&mut buf) {
             Ok(Event::Eof) => break,
             Ok(Event::Start(e)) => {
-                let tag = local_name_bytes(e.name().as_ref());
+                let tag = local_name(e.name().as_ref());
                 walk.start(&tag, |name| attr_value(&e, name), expected_airac_code)?;
             }
-            Ok(Event::Text(t)) => walk.text(&String::from_utf8_lossy(t.as_ref())),
+            Ok(Event::Text(t)) => walk.text(t.as_ref()),
             Ok(Event::GeneralRef(g)) => walk.text(match g.as_ref() {
-                b"amp" => "&",
-                b"lt" => "<",
-                b"gt" => ">",
-                b"quot" => "\"",
-                b"apos" => "'",
+                "amp" => "&",
+                "lt" => "<",
+                "gt" => ">",
+                "quot" => "\"",
+                "apos" => "'",
                 _ => "",
             }),
-            Ok(Event::End(e)) => walk.end(&local_name_bytes(e.name().as_ref()))?,
+            Ok(Event::End(e)) => walk.end(&local_name(e.name().as_ref()))?,
             Err(err) => return Err(DtppCompileError::Xml(err.to_string())),
             _ => {}
         }

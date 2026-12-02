@@ -86,7 +86,7 @@ pub fn write_waypoints_pack(
 ) -> Result<(EditionManifest, PublishedWaypointsManifest), WaypointsCompileError> {
     let bin_bytes = encode_waypoints_binary(compiled)?;
     let size_bytes = bin_bytes.len() as u64;
-    let sha256_hex = format!("{:x}", Sha256::digest(&bin_bytes));
+    let sha256_hex = flightbag_core::lower_hex(&Sha256::digest(&bin_bytes));
 
     let bin_filename = write_binary_with_sidecar(&bin_bytes, &sha256_hex, bin_path)?;
 

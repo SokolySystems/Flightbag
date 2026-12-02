@@ -152,3 +152,20 @@ fn ureq_transport_sends_the_range_and_returns_error_statuses_as_answers() {
     assert_eq!(missing.validators, UpstreamValidators::default());
     server.join().unwrap();
 }
+
+#[test]
+fn hash_file_gives_the_standard_lowercase_sha256_hex() {
+    // FIPS 180-2 test vector for "abc": the published `sha256_hex` must keep this exact form
+    // across `sha2` releases.
+    let path = std::env::temp_dir().join(format!("flightbag-hash-abc-{}", std::process::id()));
+    std::fs::write(&path, b"abc").unwrap();
+    let hashed = hash_file(&path);
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(
+        hashed.unwrap(),
+        (
+            3,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".to_owned()
+        )
+    );
+}
