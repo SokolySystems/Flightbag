@@ -28,8 +28,11 @@ use flightbag_nasr::dtpp::{
 use flightbag_nasr::fetch::{
     Transport, UreqTransport, fetch_nasr_zip, fingerprint_local_zip, probe_upstream_archive,
 };
+use flightbag_nasr::waypoints::codes::{
+    ALL_FLAGS, FLAG_APT_HARD_SURFACE, FLAG_APT_HAS_BEACON, FLAG_APT_HAS_FUEL, FLAG_APT_TOWERED,
+};
 use flightbag_nasr::waypoints::{
-    WaypointsCounts, compile_nasr_waypoints_zip, write_waypoints_pack,
+    CompiledWaypoints, SIMWPT02_MAGIC, compile_nasr_waypoints_zip, write_waypoints_pack,
 };
 use flightbag_nasr::{GeoBbox, NasrAirspaceCounts, compile_nasr_airspace_zip};
 use flightbag_tiles::{
@@ -196,7 +199,7 @@ fn run() -> Result<(), CliError> {
         Command::IpfsCid(args) => ipfs::run_ipfs_cid(&args),
         Command::IpfsDir(args) => ipfs::run_ipfs_dir(&args),
         Command::ProbeNasr { cycle } => run_probe_nasr(&cycle),
-        Command::ProbeWaypoints { cycle } => run_probe_nasr(&cycle),
+        Command::ProbeWaypoints { cycle } => run_probe_waypoints(&cycle),
         Command::ProbeCifp { cycle } => run_probe_cifp(&cycle),
         Command::ProbeDtpp { cycle } => run_probe_dtpp(&cycle),
         Command::ProbeCharts { cycle, series } => run_probe_charts(&cycle, &series),
@@ -374,11 +377,38 @@ fn run_plan(explicit_now: Option<&str>) -> Result<(), CliError> {
 }
 
 fn run_probe_nasr(cycle: &str) -> Result<(), CliError> {
+    print_json(&nasr_probe_report(cycle)?)
+}
+
+/// The NASR probe plus the binary format the build would write. The publisher records it in
+/// the edition marker, so a format change rebuilds the listed waypoints editions.
+fn run_probe_waypoints(cycle: &str) -> Result<(), CliError> {
+    let mut report = nasr_probe_report(cycle)?;
+    if let Some(fields) = report.as_object_mut() {
+        fields.insert(
+            "artifact_format".to_owned(),
+            waypoints_artifact_format().into(),
+        );
+    }
+    print_json(&report)
+}
+
+fn waypoints_artifact_format() -> String {
+    String::from_utf8_lossy(&SIMWPT02_MAGIC).into_owned()
+}
+
+fn print_json(report: &serde_json::Value) -> Result<(), CliError> {
+    let text = serde_json::to_string_pretty(report).map_err(|e| CliError::Json(e.to_string()))?;
+    println!("{text}");
+    Ok(())
+}
+
+fn nasr_probe_report(cycle: &str) -> Result<serde_json::Value, CliError> {
     let spec = CycleSpec::parse(cycle)?;
     let resolved = resolve_cycle(spec, now_utc())?;
     let transport = UreqTransport::new();
     let probe = probe_upstream_archive(&transport, &resolved.nasr_url)?;
-    let report = serde_json::json!({
+    Ok(serde_json::json!({
         "cycle": resolved.effective_date,
         "expires_date": resolved.expires_date,
         "airac_code": resolved.airac_code,
@@ -387,10 +417,7 @@ fn run_probe_nasr(cycle: &str) -> Result<(), CliError> {
         "url": resolved.nasr_url,
         "published": probe.published,
         "upstream": probe.validators,
-    });
-    let text = serde_json::to_string_pretty(&report).map_err(|e| CliError::Json(e.to_string()))?;
-    println!("{text}");
-    Ok(())
+    }))
 }
 
 fn run_probe_cifp(cycle: &str) -> Result<(), CliError> {
@@ -541,7 +568,7 @@ fn run_build_waypoints(
 
     let compiled = compile_nasr_waypoints_zip(&nasr_fp.path)?;
     if !skip_qa_floors {
-        verify_national_waypoints_qa_floors(&compiled.counts)?;
+        verify_national_waypoints_qa_floors(&compiled)?;
     }
 
     let bin_path = out_dir.join("nasr_waypoints.bin");
@@ -550,12 +577,16 @@ fn run_build_waypoints(
         write_waypoints_pack(&compiled, &resolved, &nasr_fp, &bin_path, &manifest_path)?;
 
     eprintln!(
-        "==> Wrote {} ({} bytes: {} airports, {} navaids, {} fixes) and {}",
+        "==> Wrote {} ({} bytes: {} airports, {} navaids, {} fixes; {} towered, {} hard-surfaced, {} with fuel, {} with a beacon) and {}",
         bin_path.display(),
         published.waypoints_binary.size_bytes,
         compiled.counts.airports,
         compiled.counts.navaids,
         compiled.counts.fixes,
+        compiled.flag_count(FLAG_APT_TOWERED),
+        compiled.flag_count(FLAG_APT_HARD_SURFACE),
+        compiled.flag_count(FLAG_APT_HAS_FUEL),
+        compiled.flag_count(FLAG_APT_HAS_BEACON),
         manifest_path.display()
     );
     let summary =
@@ -1642,12 +1673,34 @@ fn verify_national_cifp_qa_floors(counts: &CifpCounts) -> Result<(), CliError> {
     Ok(())
 }
 
-fn verify_national_waypoints_qa_floors(counts: &WaypointsCounts) -> Result<(), CliError> {
-    let checks = [
-        ("Waypoints Airports", counts.airports, 5_000),
-        ("Waypoints Navaids", counts.navaids, 1_000),
-        ("Waypoints Fixes", counts.fixes, 40_000),
+/// National counts no complete NASR edition falls below. Every flag must be set somewhere, so
+/// an edition that silently lost one (a renamed column or value) is not published.
+fn verify_national_waypoints_qa_floors(compiled: &CompiledWaypoints) -> Result<(), CliError> {
+    let counts = &compiled.counts;
+    let headline_flags = [
+        (FLAG_APT_TOWERED, 400),
+        (FLAG_APT_HARD_SURFACE, 3_000),
+        (FLAG_APT_HAS_FUEL, 2_000),
+        (FLAG_APT_HAS_BEACON, 2_000),
     ];
+    let flag_checks = ALL_FLAGS.iter().map(|&(name, flag)| {
+        let floor = headline_flags
+            .iter()
+            .find(|(f, _)| *f == flag)
+            .map_or(1, |&(_, floor)| floor);
+        (
+            format!("Waypoints flag {name}"),
+            compiled.flag_count(flag),
+            floor,
+        )
+    });
+    let checks = [
+        ("Waypoints Airports".to_owned(), counts.airports, 5_000),
+        ("Waypoints Navaids".to_owned(), counts.navaids, 1_000),
+        ("Waypoints Fixes".to_owned(), counts.fixes, 40_000),
+    ]
+    .into_iter()
+    .chain(flag_checks);
     for (label, actual, min_expected) in checks {
         if actual < min_expected {
             return Err(CliError::QaFloor(format!(
@@ -1836,5 +1889,44 @@ mod tests {
                 out_path: PathBuf::from("dist/manifest.json"),
             })
         );
+    }
+
+    fn national_waypoints(missing_flag: u32) -> CompiledWaypoints {
+        let record = |flags| flightbag_nasr::WaypointRecord {
+            ident: *b"TEST\0\0\0\0",
+            kind: 0,
+            state: *b"NJ",
+            lat_e6: 0,
+            lon_e6: 0,
+            detail: Vec::new(),
+            flags,
+            aux0: 0,
+            aux1: 0,
+        };
+        let all = ALL_FLAGS.iter().fold(0, |acc, (_, flag)| acc | flag) & !missing_flag;
+        CompiledWaypoints {
+            records: vec![record(all); 3_000],
+            bounds: [0.0; 4],
+            counts: flightbag_nasr::WaypointsCounts {
+                airports: 10_000,
+                navaids: 1_500,
+                fixes: 60_000,
+                total: 71_500,
+            },
+        }
+    }
+
+    #[test]
+    fn waypoints_qa_floors_refuse_an_edition_missing_any_flag() {
+        verify_national_waypoints_qa_floors(&national_waypoints(0)).unwrap();
+        for (name, flag) in ALL_FLAGS {
+            let err = verify_national_waypoints_qa_floors(&national_waypoints(flag)).unwrap_err();
+            assert!(err.to_string().contains(name), "{err}");
+        }
+    }
+
+    #[test]
+    fn waypoints_probe_names_the_written_format() {
+        assert_eq!(waypoints_artifact_format(), "SIMWPT02");
     }
 }

@@ -4,8 +4,8 @@
 #   2. `publish-editions.sh` runs against a fake `gh` (Releases as directories) and a fake
 #      upstream (probe/build), with the real `flightbag plan|manifest|index`, across the cases
 #      that decide what consumers see: first run, idle rerun, upstream re-post, both sides of
-#      the 09:01Z cutover, a failing upcoming build, a missing effective edition, an upstream
-#      outage, dry-run, and the static-site size limit.
+#      the 09:01Z cutover, a new waypoints artifact format, a failing upcoming build, a missing
+#      effective edition, an upstream outage, dry-run, and the static-site size limit.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -117,6 +117,25 @@ post nasr-2026-11-26 "ERROR"
 run_publisher "2026-11-27T00:00:00Z" || fail "outage run exited non-zero"
 expect_output 'required_failed=false' "outage run"
 expect_log '^build ' 0 "an outage must not trigger a rebuild"
+
+# Waypoints editions recorded before their probe named an artifact format are rebuilt once,
+# through the re-post path, and no other product is touched.
+reset_world
+run_publisher "2026-11-24T04:00:00Z" FAKE_WAYPOINTS_FORMAT= || fail "pre-format run exited non-zero"
+deploy_if_staged
+expect_json "$FAKE_GH_ROOT/airac-2026-11-26/waypoints.upstream.json" 'has("artifact_format") | not' "a probe without a format must record none"
+markers_before="$(cat "$FAKE_GH_ROOT"/airac-*/{nasr,cifp,dtpp}.upstream.json)"
+run_publisher "2026-11-24T05:00:00Z" || fail "format-upgrade run exited non-zero"
+expect_log '^build ' 2 "a new waypoints format must rebuild exactly the two listed waypoints editions"
+expect_log '^build waypoints 2026-10-29$' 1 "the effective waypoints edition must be rebuilt"
+expect_log '^build waypoints 2026-11-26$' 1 "the pre-staged waypoints edition must be rebuilt"
+for date in 2026-10-29 2026-11-26; do
+    expect_json "$FAKE_GH_ROOT/airac-$date/waypoints.upstream.json" '.artifact_format == "SIMWPT02"' "the rebuilt $date edition must record its format"
+done
+[ "$(cat "$FAKE_GH_ROOT"/airac-*/{nasr,cifp,dtpp}.upstream.json)" = "$markers_before" ] || fail "other products' markers must not change"
+deploy_if_staged
+run_publisher "2026-11-24T06:00:00Z" || fail "post-upgrade idle run exited non-zero"
+expect_log '^build ' 0 "once recorded, the format must not rebuild again"
 
 # A failing upcoming build leaves current published and the run green.
 reset_world
