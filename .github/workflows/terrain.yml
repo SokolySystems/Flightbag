@@ -1,8 +1,12 @@
 # Publishes the offline terrain packs: when the upstream planet has a posting not yet pinned in
-# full, copies its packs to Release `terrain-<date>`, has a throwaway node serve them to
-# Filebase, and starts the edition publisher so the rolling manifest lists the edition. Every
-# step is `scripts/publish-terrain.sh`, idempotent and resumable pack by pack: a run that runs
-# out of time leaves the rest to the next one.
+# full, copies its packs to Release `terrain-<date>`, pushes them to Filebase, and starts the
+# edition publisher so the rolling manifest lists the edition. Every step is
+# `scripts/publish-terrain.sh`, idempotent and resumable pack by pack: a run that runs out of
+# time leaves the rest to the next one.
+#
+# Copying and pushing run as a matrix of shards, each on its own packs, because one runner moves
+# only a few MB/s. A shard uploads only its own packs' assets; the markers naming every pack come
+# from one fan-in job after all shards, so shards never race on them.
 
 name: Publish Flightbag Terrain
 
@@ -11,9 +15,18 @@ on:
     # Upstream posts a new planet a few times a year; a daily look is plenty.
     - cron: "17 5 * * *"
   workflow_dispatch:
+    inputs:
+      shards:
+        description: Runners sharing the packs (1 copies and pushes them all on one)
+        default: "8"
 
 permissions:
   contents: read
+
+env:
+  # Eight readers of the upstream planet at a few MB/s each stay polite to its host, and eight
+  # jobs leave the account's concurrent-job limit room for the aeronautical workflows.
+  TERRAIN_SHARDS: ${{ inputs.shards || '8' }}
 
 # Its own group: a terrain run takes hours and must never hold back an aeronautical edition.
 concurrency:
@@ -25,9 +38,12 @@ jobs:
     name: Find the upstream posting
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: write
     outputs:
       edition: ${{ steps.pending.outputs.edition }}
       seed: ${{ steps.pending.outputs.seed }}
+      shards: ${{ steps.pending.outputs.shards }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -38,50 +54,100 @@ jobs:
         id: pending
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WORK_DIR: ${{ runner.temp }}/work
         run: ./scripts/publish-terrain.sh pending
+      # Once, here: shards creating the Release side by side would race.
+      - name: Open the edition's Release
+        if: steps.pending.outputs.edition != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WORK_DIR: ${{ runner.temp }}/work
+          EDITION: ${{ steps.pending.outputs.edition }}
+        run: |
+          TERRAIN_PLAN="$RUNNER_TEMP/work/terrain/plan.json" FLIGHTBAG_BIN=target/release/flightbag \
+            ./scripts/publish-terrain.sh open "$EDITION"
       - uses: actions/upload-artifact@v7
         with:
           name: flightbag-cli
           path: target/release/flightbag
           retention-days: 1
+      # Every shard splits this one plan, so they agree on who copies which pack.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: terrain-shard-plan
+          path: ${{ runner.temp }}/work/terrain/plan.json
+          retention-days: 1
 
   build:
-    name: Copy and upload the packs
+    name: Copy and upload shard ${{ matrix.shard }}
     needs: plan
     if: needs.plan.outputs.edition != ''
     runs-on: ubuntu-latest
     timeout-minutes: 360
     permissions:
       contents: write
+    strategy:
+      # A failed shard leaves its packs to the next run; the others still finish theirs.
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           name: flightbag-cli
           path: ${{ runner.temp }}/bin
+      - uses: actions/download-artifact@v8
+        with:
+          name: terrain-shard-plan
+          path: ${{ runner.temp }}/plan
       - name: Copy, check and upload
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EDITION: ${{ needs.plan.outputs.edition }}
+          TERRAIN_SHARD: ${{ matrix.shard }}
         run: |
           chmod +x "$RUNNER_TEMP/bin/flightbag"
           FLIGHTBAG_BIN="$RUNNER_TEMP/bin/flightbag" WORK_DIR="$RUNNER_TEMP/work" \
-            ./scripts/publish-terrain.sh build "$EDITION"
+            TERRAIN_PLAN="$RUNNER_TEMP/plan/plan.json" ./scripts/publish-terrain.sh build "$EDITION"
+
+  # The only job that writes the edition marker, once every shard's packs are on the Release.
+  build-finish:
+    name: Complete the edition
+    needs: [plan, build]
+    if: ${{ !cancelled() && needs.plan.outputs.edition != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: terrain-shard-plan
+          path: ${{ runner.temp }}/plan
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EDITION: ${{ needs.plan.outputs.edition }}
+        run: |
+          WORK_DIR="$RUNNER_TEMP/work" TERRAIN_PLAN="$RUNNER_TEMP/plan/plan.json" \
+            ./scripts/publish-terrain.sh finish-build "$EDITION"
 
   # Filebase cannot fetch from a runner, which accepts no inbound connection, so the packs are
   # pushed to it, as many as the time budget allows; the next daily run continues. The
   # `ipns-publish` environment holds the Filebase token and admits `main` alone; this job needs
-  # that token only, and Release write access for the pinned marker. It also runs when nothing
-  # is pending: that is when a superseded edition's pins are dropped.
+  # that token only.
   seed:
-    name: Push the packs to Filebase
-    needs: [plan, build]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build.result != 'failure' }}
+    name: Push shard ${{ matrix.shard }} to Filebase
+    needs: [plan, build-finish]
+    if: ${{ !cancelled() && needs.build-finish.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 360
     environment: ipns-publish
-    permissions:
-      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
     steps:
       - uses: actions/checkout@v7
       - name: Install Kubo
@@ -90,10 +156,15 @@ jobs:
         with:
           name: flightbag-cli
           path: ${{ runner.temp }}/bin
+      - uses: actions/download-artifact@v8
+        with:
+          name: terrain-shard-plan
+          path: ${{ runner.temp }}/plan
       - name: Seed the pinning service
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EDITION: ${{ needs.plan.outputs.seed }}
+          TERRAIN_SHARD: ${{ matrix.shard }}
           IPFS_PIN_SERVICE_URL: https://api.filebase.io/v1/ipfs
           IPFS_PIN_SERVICE_TOKEN: ${{ secrets.FILEBASE_API_TOKEN }}
           IPFS_RPC_IMPORT_URL: https://rpc.filebase.io
@@ -101,17 +172,41 @@ jobs:
           IPFS_PIN_TIMEOUT_S: "2700"
         run: |
           chmod +x "$RUNNER_TEMP/bin/flightbag"
-          export FLIGHTBAG_BIN="$RUNNER_TEMP/bin/flightbag" WORK_DIR="$RUNNER_TEMP/work"
+          FLIGHTBAG_BIN="$RUNNER_TEMP/bin/flightbag" WORK_DIR="$RUNNER_TEMP/work" \
+            TERRAIN_PLAN="$RUNNER_TEMP/plan/plan.json" ./scripts/publish-terrain.sh seed "$EDITION"
+
+  # The only job that writes the pinned marker, once Filebase holds every pack, and that drops
+  # pins. It also runs when nothing is pending: that is when a superseded edition's pins go.
+  seed-finish:
+    name: Mark the edition pinned
+    needs: [plan, seed]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: ipns-publish
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Kubo
+        run: ./scripts/install-kubo.sh "$RUNNER_TEMP/kubo" >>"$GITHUB_PATH"
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EDITION: ${{ needs.plan.outputs.seed }}
+          IPFS_PIN_SERVICE_URL: https://api.filebase.io/v1/ipfs
+          IPFS_PIN_SERVICE_TOKEN: ${{ secrets.FILEBASE_API_TOKEN }}
+        run: |
+          export WORK_DIR="$RUNNER_TEMP/work"
           owner="$(tr '[:upper:]' '[:lower:]' <<<"$GITHUB_REPOSITORY_OWNER")"
           export LIVE_MANIFEST_URL="https://${owner}.github.io/${GITHUB_REPOSITORY#*/}/manifest.json"
-          ./scripts/publish-terrain.sh seed "$EDITION"
+          ./scripts/publish-terrain.sh finish-seed "$EDITION"
 
   # GITHUB_TOKEN may start a workflow_dispatch run, so the publisher lists a fully pinned
   # edition now instead of at its next scheduled run.
   notify:
     name: Start the edition publisher
-    needs: [plan, seed]
-    if: ${{ needs.seed.result == 'success' && needs.plan.outputs.edition != '' }}
+    needs: [plan, seed-finish]
+    if: ${{ needs.seed-finish.result == 'success' && needs.plan.outputs.edition != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -124,7 +219,7 @@ jobs:
   # Red once a posting is two weeks old and still not built and pinned in full.
   alarm:
     name: Terrain posting listed on time
-    needs: [plan, build, seed]
+    needs: [plan, build-finish, seed-finish]
     if: ${{ !cancelled() && needs.plan.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
