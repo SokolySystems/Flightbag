@@ -365,3 +365,32 @@ fn fetches_plates_missing_from_the_archives_with_retries_and_a_cap() {
     assert!(offline.read("LATE.PDF").is_err());
     drop(fs::remove_dir_all(&fx.dir));
 }
+
+#[test]
+fn pacific_territories_get_their_own_codes_not_the_metafile_placeholder() {
+    for (state, city, expected) in [
+        ("XX", "TAMUNING,GU", "GU"),
+        ("XX", "SAIPAN ISLAND,MP", "MP"),
+        ("XX", "PAGO PAGO,AS", "AS"),
+        ("XX", "MIDWAY ATOLL,QM", "UM"),
+        ("XX", "WAKE ISLAND,QW", "UM"),
+        ("XX", "SOMEWHERE", ""),
+        ("HI", "HONOLULU", "HI"),
+        ("TX", "AUSTIN,XY", "TX"),
+    ] {
+        assert_eq!(airport_state(state, city), expected, "{state} {city}");
+    }
+    let xml = METAFILE.replace(
+        r#"<state_code ID="TX" state_fullname="TEXAS">
+    <city_name ID="AUSTIN" volume="SC-5">"#,
+        r#"<state_code ID="XX" state_fullname="PACIFIC TERRITORIES">
+    <city_name ID="YIGO,GU" volume="SC-5">"#,
+    );
+    assert_ne!(xml, METAFILE);
+    let path = std::env::temp_dir().join(format!("dtpp-territories-{}.xml", std::process::id()));
+    fs::write(&path, xml).unwrap();
+    let volumes = parse_dtpp_volumes(&path, "2612").unwrap();
+    fs::remove_file(&path).unwrap();
+    let territory = volumes.iter().find(|v| v.id == "SC-5").unwrap();
+    assert_eq!(territory.states(), ["GU"]);
+}
