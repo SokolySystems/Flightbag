@@ -869,7 +869,7 @@ fn run_sync(
         if dest.is_file()
             && let Ok(existing) = fs::read(&dest)
             && existing.len() as u64 == entry.size_bytes
-            && format!("{:x}", Sha256::digest(&existing)) == entry.sha256_hex
+            && flightbag_core::lower_hex(&Sha256::digest(&existing)) == entry.sha256_hex
         {
             synced.push(serde_json::json!({
                 "authority": entry.authority,
@@ -893,7 +893,7 @@ fn run_sync(
                 payload.len()
             )));
         }
-        let actual_sha = format!("{:x}", Sha256::digest(&payload));
+        let actual_sha = flightbag_core::lower_hex(&Sha256::digest(&payload));
         if actual_sha != entry.sha256_hex {
             return Err(CliError::Sync(format!(
                 "{} SHA-256 mismatch: expected {}, got {}",

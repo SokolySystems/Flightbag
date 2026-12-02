@@ -316,5 +316,5 @@ pub fn hash_file_sha256(path: &Path) -> Result<(u64, String), ArchiveError> {
             total = total.saturating_add(n as u64);
         }
     }
-    Ok((total, format!("{:x}", hasher.finalize())))
+    Ok((total, flightbag_core::lower_hex(&hasher.finalize())))
 }
