@@ -117,7 +117,14 @@ pub fn compile_sua_airspace<R: Read + Seek>(
         })?;
 
     let mut xml_names: Vec<String> = (0..inner_zip.len())
-        .filter_map(|idx| inner_zip.by_index(idx).ok().map(|f| f.name().to_owned()))
+        .filter_map(|idx| {
+            inner_zip
+                .by_index(idx)
+                .ok()?
+                .name()
+                .ok()
+                .map(|name| name.into_owned())
+        })
         .filter(|name| name.ends_with(".xml"))
         .collect();
     xml_names.sort();

@@ -136,7 +136,7 @@ pub fn parse_dtpp_volumes(
                 walk.start(&tag, |name| attr_value(&e, name), expected_airac_code)?;
             }
             Ok(Event::Text(t)) => walk.text(&String::from_utf8_lossy(t.as_ref())),
-            Ok(Event::GeneralRef(g)) => walk.text(match g.as_ref() {
+            Ok(Event::GeneralRef(g)) => walk.text(match &*g {
                 b"amp" => "&",
                 b"lt" => "<",
                 b"gt" => ">",

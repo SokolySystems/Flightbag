@@ -429,7 +429,7 @@ pub fn parse_dtpp_metafile(
             }
             Ok(Event::GeneralRef(g)) if cur_record.is_some() => {
                 if let (Some(rec), Some(field)) = (cur_record.as_mut(), cur_field.as_deref()) {
-                    let decoded = match g.as_ref() {
+                    let decoded = match &*g {
                         b"amp" => "&",
                         b"lt" => "<",
                         b"gt" => ">",
