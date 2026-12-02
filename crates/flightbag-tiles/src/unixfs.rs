@@ -139,7 +139,7 @@ pub fn import_file(
         cid: cid_string(&root.cid),
         size_bytes: root.file_bytes,
         dag_bytes: root.dag_bytes,
-        sha256_hex: format!("{:x}", whole.finalize()),
+        sha256_hex: flightbag_core::lower_hex(&whole.finalize()),
     })
 }
 

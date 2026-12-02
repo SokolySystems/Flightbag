@@ -521,7 +521,7 @@ pub fn harvest_raster_chart_tiles(
             union_bbox.max_lon,
             union_bbox.max_lat,
         ],
-        upstream_tiles_sha256_hex: format!("{:x}", agg_hasher.finalize()),
+        upstream_tiles_sha256_hex: flightbag_core::lower_hex(&agg_hasher.finalize()),
         total_tile_bytes,
     })
 }
@@ -564,7 +564,7 @@ pub fn fetch_chart_geotiff_zip(
             path: dest.clone(),
             source,
         })?;
-        let actual = format!("{:x}", Sha256::digest(&bytes));
+        let actual = flightbag_core::lower_hex(&Sha256::digest(&bytes));
         if actual != expected {
             return Err(FetchError::ChecksumMismatch {
                 path: dest,
@@ -608,7 +608,7 @@ pub fn fetch_chart_geotiff_zip(
     if body.is_empty() {
         return Err(FetchError::EmptyBody { url });
     }
-    let sha256_hex = format!("{:x}", Sha256::digest(&body));
+    let sha256_hex = flightbag_core::lower_hex(&Sha256::digest(&body));
     let part = dest_dir.join(format!("{zip_filename}.part"));
     fs::write(&part, &body).map_err(|source| FetchError::Io {
         path: part.clone(),
@@ -718,7 +718,7 @@ fn fetch_or_load_cached_tile(
             path: tile_path.clone(),
             source,
         })?;
-        let actual = format!("{:x}", Sha256::digest(&bytes));
+        let actual = flightbag_core::lower_hex(&Sha256::digest(&bytes));
         if actual == recorded && !bytes.is_empty() {
             return Ok(Some(bytes));
         }
@@ -743,7 +743,7 @@ fn fetch_or_load_cached_tile(
             if bytes.is_empty() {
                 return Ok(None);
             }
-            let digest = format!("{:x}", Sha256::digest(&bytes));
+            let digest = flightbag_core::lower_hex(&Sha256::digest(&bytes));
             let part_path = z_dir.join(format!("{x}_{y}.img.part"));
             fs::write(&part_path, &bytes).map_err(|source| FetchError::Io {
                 path: part_path.clone(),
