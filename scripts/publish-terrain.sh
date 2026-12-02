@@ -319,8 +319,11 @@ unpin_superseded() {
       while IFS=$'\t' read -r id name; do
         log "terrain: unpinning $name ($cid) of $tag at the pinning service"
         psa DELETE "/pins/$id" >/dev/null || warn "terrain: unpinning $cid of $tag failed"
+      # Only this command's pins: an import's, named by its CID, or one under its prefix. A pin
+      # of the same CID under another name, such as the IPNS product's, belongs to its owner.
       done < <(psa GET "/pins?cid=$cid&status=queued,pinning,pinned,failed&limit=1000" \
-        | jq -r '.results[]? | [.requestid, .pin.name] | @tsv' || true)
+        | jq -r --arg c "$cid" --arg p "$SEED_PIN_PREFIX" \
+          '.results[]? | select(.pin.name == $c or (.pin.name // "" | startswith($p))) | [.requestid, .pin.name] | @tsv' || true)
     done < <(jq -r '.files[].ipfs_cid' "$dir/older/$TERRAIN_EDITION_MARKER")
   done < <(terrain_tags)
 }

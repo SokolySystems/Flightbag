@@ -155,6 +155,7 @@ jobs:
           IPNS_KEY_FAA_NASR_WAYPOINTS: ${{ secrets.IPNS_KEY_FAA_NASR_WAYPOINTS }}
           IPNS_KEY_FAA_VFR_SECTIONAL_CHARTPACK: ${{ secrets.IPNS_KEY_FAA_VFR_SECTIONAL_CHARTPACK }}
           IPNS_KEY_FAA_VFR_TERMINAL: ${{ secrets.IPNS_KEY_FAA_VFR_TERMINAL }}
+          IPNS_KEY_WORLD_TERRAIN_DEM: ${{ secrets.IPNS_KEY_WORLD_TERRAIN_DEM }}
         run: ./scripts/ipns-ci.sh
 
   # Reported separately so a verified NASR edition still deploys when another effective product

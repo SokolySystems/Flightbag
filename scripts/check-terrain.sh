@@ -208,7 +208,7 @@ touch "$provider/knobs/psa-remote-node"
 shared_cid="$(jq -r '.ipfs_cid' "$rel/terrain.z4-8-4.json")"
 for pin in flightbag-terrain-2025-01-01/dem-world.pmtiles=bafy-old-world flightbag-terrain-2025-01-01/dem-z4-4-6.pmtiles=bafy-old-listed \
     "flightbag-terrain-2025-01-01/dem-z4-8-4.pmtiles=$shared_cid" bafy-old-import=bafy-old-import bafy-old-import-listed=bafy-old-import-listed \
-    flightbag-airac-2025-01-01=bafy-airac other-product=bafy-other; do
+    flightbag-airac-2025-01-01=bafy-airac other-product=bafy-other flightbag-ipns/2025-01-01/dem-world.pmtiles=bafy-old-import; do
     id="$(jq -cn --arg n "${pin%%=*}" --arg c "${pin#*=}" '{cid: $c, name: $n, origins: ["/ip4/192.0.2.1/tcp/4001"]}' \
         | curl -fsS -X POST -H "Authorization: Bearer test-token" --data-binary @- "$psa/pins" | jq -r '.requestid')"
     curl -fsS -H "Authorization: Bearer test-token" "$psa/pins/$id" >/dev/null
@@ -284,6 +284,8 @@ grep -q 'psa unpin flightbag-terrain-2025-01-01/dem-world.pmtiles ' "$provider/l
     || { cat "$provider/log" >&2; fail "a superseded pin of this command's name must go"; }
 grep -q 'psa unpin bafy-old-import bafy-old-import$' "$provider/log" \
     || { cat "$provider/log" >&2; fail "a superseded pack's import pin must go by CID"; }
+grep -q 'psa unpin flightbag-ipns/' "$provider/log" \
+    && { cat "$provider/log" >&2; fail "the IPNS product's pin of a superseded pack is not the seed's to remove"; }
 : >"$provider/log"
 before="$(imports)"
 run_terrain "${seed_env[@]}" FAKE_DOWNLOAD_LOG="$scratch/downloads" seed 2026-09-11 || { show; fail "a repeated seed failed"; }
