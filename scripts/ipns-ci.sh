@@ -13,6 +13,8 @@
 # Environment:
 #   IPNS_KEY_<AUTHORITY>  the keys (see `scripts/ipns-import-keys.sh`)
 #   IPNS_CI_PUBLISH       true signs and broadcasts; anything else only checks the keys
+#   IPFS_PIN_SERVICE_URL, IPFS_PIN_SERVICE_TOKEN  when the token is set, the pinning service
+#                         is kept holding what the names point at (`scripts/ipns-pin-service.sh`)
 #   GH_TOKEN, GITHUB_REPOSITORY  Release upload
 #   MANIFEST_URL          rolling manifest (default: this repository's flightbag-manifest)
 #   IPFS_BIN              Kubo binary (default ipfs)
@@ -65,3 +67,7 @@ if ! gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; the
 fi
 gh release upload "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --clobber "$IPNS_EXPORT_DIR"/*
 log "IPNS: signed $(jq 'length' "$IPNS_EXPORT_DIR/names.json") names; records on Release $RELEASE_TAG"
+
+if [ -n "${IPFS_PIN_SERVICE_TOKEN:-}" ]; then
+  "$ROOT/scripts/ipns-pin-service.sh" "$IPNS_EXPORT_DIR/names.json" "$IPNS_STATE_DIR"
+fi
