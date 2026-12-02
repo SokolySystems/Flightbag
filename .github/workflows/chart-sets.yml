@@ -51,7 +51,7 @@ jobs:
     outputs:
       editions: ${{ steps.pending.outputs.editions }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build flightbag CLI (release)
@@ -63,7 +63,7 @@ jobs:
           CHART_SET_DATE: ${{ inputs.date }}
           DRY_RUN: ${{ inputs.dry_run == true && 'true' || 'false' }}
         run: ./scripts/publish-chart-set-auto.sh pending
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: flightbag-cli
           path: target/release/flightbag
@@ -83,8 +83,8 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h / "$RUNNER_TEMP"
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           repository: ${{ env.CHARTPACK_BUILD_REPO }}
           ref: ${{ env.CHARTPACK_BUILD_REV }}
@@ -99,7 +99,7 @@ jobs:
         run: |
           cp ../.github/chartpack-build.Cargo.lock Cargo.lock
           cargo build --locked --release -p maplibre-chartpack-build --bin chartpack-build
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: flightbag-cli
           path: ${{ runner.temp }}/bin
@@ -133,10 +133,10 @@ jobs:
     timeout-minutes: 180
     environment: ipns-publish
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Kubo
         run: ./scripts/install-kubo.sh "$RUNNER_TEMP/kubo" >>"$GITHUB_PATH"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: flightbag-cli
           path: ${{ runner.temp }}/bin
@@ -182,8 +182,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: flightbag-cli
           path: ${{ runner.temp }}/bin

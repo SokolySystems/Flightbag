@@ -1,0 +1,29 @@
+# Weekly, grouped: one pull request for all action bumps, one for every compatible Cargo bump.
+# Cargo majors stay separate pull requests, since each may need code changes; at most a few are
+# open at once. `scripts/check-workflow-actions.sh` keeps every action on a Node.js 24 major and
+# fails on an action it does not know.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci
+
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
+    groups:
+      cargo-compatible:
+        update-types: [minor, patch]
+        patterns: ["*"]
+    commit-message:
+      prefix: deps
