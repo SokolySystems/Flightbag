@@ -1,0 +1,195 @@
+# Publishes every chart set (`CHART_SETS` in scripts/edition-products.sh) as soon as FAA posts
+# its bundle: encodes it with a pinned `chartpack-build`, uploads the sheets to the edition's
+# `airac-<date>` Release, has a throwaway node serve them to Filebase, and starts the edition
+# publisher so the rolling manifest lists them. Every step is `scripts/publish-chart-set-auto.sh`,
+# idempotent, and a run that finds every edition listed or unposted ends after the plan job.
+
+name: Publish Flightbag Chart Sets
+
+on:
+  schedule:
+    # FAA posts a 56-day bundle weeks before it is effective, on no fixed day.
+    - cron: "47 */3 * * *"
+  workflow_dispatch:
+    inputs:
+      date:
+        description: "Build only this current or upcoming edition (YYYY-MM-DD); one already listed only together with dry_run"
+        required: false
+        type: string
+        default: ""
+      accept_sheet_change:
+        description: "Publish although the sheet list differs from the last published edition (review the encoder overrides first)"
+        required: false
+        type: boolean
+        default: false
+      dry_run:
+        description: "Encode and check only; compare with the sheets already published for the date, upload nothing"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# Its own group: an encoder run takes most of an hour and must never hold back the Thursday
+# cutover runs of airac-pages.yml. Runs queue so two never upload the same set at once.
+concurrency:
+  group: "flightbag-chart-sets"
+  cancel-in-progress: false
+
+env:
+  # Sheet bytes, and so their CIDs, are reproducible only from one encoder commit built with
+  # one lockfile; the encoder repository commits none, so it is vendored here.
+  CHARTPACK_BUILD_REPO: luofang34/maplibre-rs-experimental
+  CHARTPACK_BUILD_REV: fd6527c51c637869de4d5bb74ef99f3641cd83ef
+
+jobs:
+  plan:
+    name: Find posted chart-set editions
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      editions: ${{ steps.pending.outputs.editions }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build flightbag CLI (release)
+        run: cargo build --locked --release -p flightbag-cli
+      - name: List editions to build
+        id: pending
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHART_SET_DATE: ${{ inputs.date }}
+          DRY_RUN: ${{ inputs.dry_run == true && 'true' || 'false' }}
+        run: ./scripts/publish-chart-set-auto.sh pending
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flightbag-cli
+          path: target/release/flightbag
+          retention-days: 1
+
+  build:
+    name: Encode and upload chart sets
+    needs: plan
+    if: needs.plan.outputs.editions != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    permissions:
+      contents: write
+    steps:
+      # The bundle, the sheets and the encoder build need more than the runner image leaves free.
+      - name: Free runner disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h / "$RUNNER_TEMP"
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.CHARTPACK_BUILD_REPO }}
+          ref: ${{ env.CHARTPACK_BUILD_REV }}
+          path: encoder
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: encoder -> target
+          key: ${{ env.CHARTPACK_BUILD_REV }}
+      - name: Build chartpack-build at the pinned commit
+        working-directory: encoder
+        run: |
+          cp ../.github/chartpack-build.Cargo.lock Cargo.lock
+          cargo build --locked --release -p maplibre-chartpack-build --bin chartpack-build
+      - uses: actions/download-artifact@v4
+        with:
+          name: flightbag-cli
+          path: ${{ runner.temp }}/bin
+      - name: Encode, check and upload
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EDITIONS: ${{ needs.plan.outputs.editions }}
+          ACCEPT_SHEET_CHANGE: ${{ inputs.accept_sheet_change == true && 'true' || 'false' }}
+          DRY_RUN: ${{ inputs.dry_run == true && 'true' || 'false' }}
+        run: |
+          chmod +x "$RUNNER_TEMP/bin/flightbag"
+          export FLIGHTBAG_BIN="$RUNNER_TEMP/bin/flightbag" WORK_DIR="$RUNNER_TEMP/work"
+          export CHARTPACK_SRC="$GITHUB_WORKSPACE/encoder"
+          export CHARTPACK_BUILD_BIN="$GITHUB_WORKSPACE/encoder/target/release/chartpack-build"
+          # Oldest first: an upcoming edition's sheet list is checked against the current one. A
+          # failed edition does not stop the next, and still turns the job red.
+          failed=0
+          for edition in $EDITIONS; do
+            ./scripts/publish-chart-set-auto.sh build "$edition" || failed=$((failed + 1))
+            df -h "$RUNNER_TEMP"
+          done
+          [ "$failed" -eq 0 ]
+
+  # Filebase fetches by CID from a peer, and only this workflow ever held the bytes of a set it
+  # built. The `ipns-publish` environment holds the Filebase token and admits `main` alone.
+  seed:
+    name: Serve the sheets to Filebase
+    needs: [plan, build]
+    if: ${{ !cancelled() && needs.build.result != 'skipped' && inputs.dry_run != true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    environment: ipns-publish
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Kubo
+        run: ./scripts/install-kubo.sh "$RUNNER_TEMP/kubo" >>"$GITHUB_PATH"
+      - uses: actions/download-artifact@v4
+        with:
+          name: flightbag-cli
+          path: ${{ runner.temp }}/bin
+      - name: Seed the pinning service
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EDITIONS: ${{ needs.plan.outputs.editions }}
+          IPFS_PIN_SERVICE_URL: https://api.filebase.io/v1/ipfs
+          IPFS_PIN_SERVICE_TOKEN: ${{ secrets.FILEBASE_API_TOKEN }}
+          # A set is gigabytes; the service fetches it from this runner through NAT.
+          IPFS_PIN_TIMEOUT_S: "5400"
+          IPFS_RUN_BUDGET_S: "7200"
+        run: |
+          chmod +x "$RUNNER_TEMP/bin/flightbag"
+          export FLIGHTBAG_BIN="$RUNNER_TEMP/bin/flightbag" WORK_DIR="$RUNNER_TEMP/work"
+          failed=0
+          for edition in $EDITIONS; do
+            ./scripts/publish-chart-set-auto.sh seed "$edition" || failed=$((failed + 1))
+          done
+          [ "$failed" -eq 0 ]
+
+  # GITHUB_TOKEN may start a workflow_dispatch run, so the publisher lists the new sheets now
+  # instead of at its next scheduled run.
+  notify:
+    name: Start the edition publisher
+    needs: [build, seed]
+    if: ${{ !cancelled() && needs.build.result != 'skipped' && inputs.dry_run != true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run airac-pages.yml --ref "${{ github.event.repository.default_branch }}" -R "$GITHUB_REPOSITORY"
+
+  # Red whenever an edition due within a week is not on its Release, whatever the other jobs did,
+  # so a hand-over that is not going to happen is noticed while there is time to act.
+  alarm:
+    name: Chart-set editions on time
+    needs: [plan, build]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: flightbag-cli
+          path: ${{ runner.temp }}/bin
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ALARM_DAYS: "7"
+        run: |
+          chmod +x "$RUNNER_TEMP/bin/flightbag"
+          FLIGHTBAG_BIN="$RUNNER_TEMP/bin/flightbag" ./scripts/publish-chart-set-auto.sh alarm
