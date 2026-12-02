@@ -203,7 +203,7 @@ seed() {
     "$GH" release download "$tag" -p "$file" -D "$dir" --clobber >/dev/null || die "terrain $date: downloading $file failed"
     [ "$(sha256_of "$dir/$file")" = "$sha" ] || die "terrain $date: $file on $tag does not match the edition marker"
     outcome=0
-    ipfs_car_push "$dir/$file" "$cid" || outcome=$?
+    ipfs_car_push "$dir/$file" "$cid" "$SEED_PIN_PREFIX$date/$file" || outcome=$?
     rm -f "$dir/$file"
     [ "$outcome" -ne 3 ] || die "terrain $date: the pinning service refused the token; nothing more is sent"
     if [ "$outcome" -eq 0 ]; then
@@ -222,9 +222,9 @@ seed() {
 }
 
 # Drops the pins of packs of editions before `date` that neither the deployed manifest nor this
-# edition lists, so a client following the live manifest never loses its source. A CAR import's
-# pin carries a name the service chooses, so packs are matched by CID against the edition
-# markers of the older terrain Releases; pins named by this command are matched by name too.
+# edition lists, so a client following the live manifest never loses its source. Pins named by
+# this command are matched by name; a pin the service named itself (an import whose rename did
+# not happen) is matched by CID against the edition markers of the older terrain Releases.
 unpin_superseded() {
   local date="$1" dir="$2" tag cid id name
   [ -n "${LIVE_MANIFEST_URL:-}" ] || { log "terrain: no live manifest given; no pin is removed"; return 0; }

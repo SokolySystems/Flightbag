@@ -219,7 +219,9 @@ if run_terrain "${seed_env[@]}" IPFS_PIN_TIMEOUT_S=1 seed 2026-09-11; then fail 
 rm "$provider/knobs/psa-stuck"
 grep -q 'the next run checks again' "$scratch/run.log" || { show; fail "an unconfirmed pack must be left to the next run"; }
 [ -e "$rel/terrain-pinned.json" ] && fail "an edition the service does not hold in full must not be marked pinned"
-grep -q 'psa unpin' "$provider/log" && fail "a failed seed must remove nothing"
+# Only the seed's own unfinished pins of this edition may be replaced (by `ipfs_car_push`).
+retired() { grep 'psa unpin' "$provider/log" | grep -v ' flightbag-terrain-2026-09-11/' || true; }
+[ -z "$(retired)" ] || { cat "$provider/log" >&2; fail "a failed seed must remove nothing"; }
 # The time budget stops a run between packs; the next run carries on.
 before="$(imports)"
 if run_terrain "${seed_env[@]}" TERRAIN_BUDGET_S=0 seed 2026-09-11; then fail "a seed cut short must not succeed"; fi
@@ -236,10 +238,16 @@ grep -q 'dem-world.pmtiles on terrain-2026-09-11 does not match the edition mark
 
 run_terrain "${seed_env[@]}" LIVE_MANIFEST_URL="file://$scratch/live/missing.json" seed 2026-09-11 \
     || { show; cat "$provider/log" >&2; fail "seeding failed"; }
-grep -q 'psa unpin' "$provider/log" && fail "no pin may go while the live manifest is unreadable"
+[ -z "$(retired)" ] || { cat "$provider/log" >&2; fail "no pin may go while the live manifest is unreadable"; }
 for f in dem-world.pmtiles dem-z4-4-6.pmtiles; do
     cid="$(jq -r --arg f "$f" '.files[] | select(.file == $f) | .ipfs_cid' "$rel/terrain-edition.json")"
     grep -qx "rpc import $cid" "$provider/log" || { cat "$provider/log" >&2; fail "$f must arrive as a CAR whose root is its listed CID"; }
+done
+for f in dem-world.pmtiles dem-z4-4-6.pmtiles; do
+    cid="$(jq -r --arg f "$f" '.files[] | select(.file == $f) | .ipfs_cid' "$rel/terrain-edition.json")"
+    curl -fsS -H "Authorization: Bearer test-token" "$psa/pins?cid=$cid&status=pinned" \
+        | jq -e --arg n "flightbag-terrain-2026-09-11/$f" '[.results[].pin.name] == [$n]' >/dev/null \
+        || fail "$f must be pinned once, under this command's name"
 done
 grep -q "rpc import $shared_cid" "$provider/log" && { cat "$provider/log" >&2; fail "a pack the service already holds must not be sent again"; }
 grep -q '^kubo \|origins' "$provider/log" && { cat "$provider/log" >&2; fail "the seed must not serve the packs from a node"; }

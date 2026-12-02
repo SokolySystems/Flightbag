@@ -234,14 +234,6 @@ backfill_cid_record() {
     || warn "$product $date: uploading $(basename "$record") failed"
 }
 
-# Whether `<artifact>.pinned.json` on <tag> names the CID of <record>, as the seed writes once the
-# pinning service holds it. A tile-service artifact listed before that has no provider at all.
-ipfs_only_pinned() {
-  has_line "$2" "$3.pinned.json" || return 1
-  "$GH" release download "$1" -p "$3.pinned.json" -D "$WORK/pinned/$1" --clobber >/dev/null \
-    && jq -e --arg c "$(jq -r '.cid' "$4")" '.cids | index($c)' "$WORK/pinned/$1/$3.pinned.json" >/dev/null
-}
-
 # Downloads the manifest of every completely uploaded edition that can still be effective and
 # derives the rolling manifest and the index from them, so the result reflects what is
 # actually published rather than what this run happened to build.
