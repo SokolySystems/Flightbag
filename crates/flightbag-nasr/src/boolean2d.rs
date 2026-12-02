@@ -7,8 +7,8 @@ use flightbag_core::AirspacePolygon;
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::float::overlay::FloatOverlay;
-use i_overlay::mesh::outline::offset::OutlineOffset;
-use i_overlay::mesh::style::{LineJoin, OutlineStyle};
+use i_overlay::mesh::float::outline::offset::OutlineOffset;
+use i_overlay::mesh::float::style::{LineJoin, OutlineStyle};
 use world_core::GeodeticPosition;
 
 /// Minimum retained polygon area in square degrees (`~10 m x 10 m` sliver threshold) after boolean cuts.
@@ -354,5 +354,27 @@ mod tests {
         assert_eq!(cleaned.len(), 1);
         let bb = polygons_bbox(&cleaned);
         assert!(bb.is_some_and(|b| { (b.min_lon - (-74.10)).abs() < 1e-6 && b.max_lon < -73.999 }));
+    }
+
+    #[test]
+    fn dilating_then_eroding_a_square_restores_it() {
+        let square = normalize_raw_rings(&[vec![
+            [-122.40, 37.60],
+            [-122.30, 37.60],
+            [-122.30, 37.70],
+            [-122.40, 37.70],
+        ]]);
+        let grown = dilate_polygons(&square, 0.01);
+        assert!(polygons_area_deg2(&grown) > 0.0144 - 1e-6);
+        let restored = erode_polygons(&grown, 0.01);
+        assert_eq!(restored.len(), 1);
+        assert!((polygons_area_deg2(&restored) - 0.01).abs() < 1e-6);
+        let bb = polygons_bbox(&restored);
+        assert!(bb.is_some_and(|b| {
+            (b.min_lon - (-122.40)).abs() < 1e-6
+                && (b.max_lon - (-122.30)).abs() < 1e-6
+                && (b.min_lat - 37.60).abs() < 1e-6
+                && (b.max_lat - 37.70).abs() < 1e-6
+        }));
     }
 }
