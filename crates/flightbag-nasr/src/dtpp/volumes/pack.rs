@@ -71,7 +71,10 @@ impl<'a> DtppPdfSource<'a> {
                 let entry = archive.by_index_raw(entry_idx).map_err(|e| {
                     DtppCompileError::Encode(format!("{}: entry {entry_idx}: {e}", path.display()))
                 })?;
-                let name = entry.name().rsplit(['/', '\\']).next().unwrap_or_default();
+                let full = entry.name().map_err(|e| {
+                    DtppCompileError::Encode(format!("{}: entry {entry_idx}: {e}", path.display()))
+                })?;
+                let name = full.rsplit(['/', '\\']).next().unwrap_or_default();
                 let name = name.to_ascii_uppercase();
                 if entry.is_dir() || !name.ends_with(".PDF") {
                     continue;
