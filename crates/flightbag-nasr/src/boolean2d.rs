@@ -11,6 +11,8 @@ use i_overlay::mesh::float::outline::offset::OutlineOffset;
 use i_overlay::mesh::float::style::{LineJoin, OutlineStyle};
 use world_core::GeodeticPosition;
 
+mod degenerate;
+
 /// Minimum retained polygon area in square degrees (`~10 m x 10 m` sliver threshold) after boolean cuts.
 const MIN_POLYGON_AREA_DEG2: f64 = 1e-9;
 
@@ -254,6 +256,11 @@ fn shapes_to_polygons(shapes: Vec<Vec<Vec<[f64; 2]>>>) -> Vec<AirspacePolygon> {
         let Some((ext_raw, holes_raw)) = shape.split_first() else {
             continue;
         };
+        let ext_raw = &degenerate::clean_ring(ext_raw);
+        let holes_raw: Vec<Vec<[f64; 2]>> = holes_raw
+            .iter()
+            .map(|h| degenerate::clean_ring(h))
+            .collect();
         if ext_raw.len() < 3 || contour_abs_area(ext_raw) < MIN_POLYGON_AREA_DEG2 {
             continue;
         }
