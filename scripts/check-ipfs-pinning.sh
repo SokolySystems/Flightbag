@@ -375,6 +375,27 @@ forget_calls
 pin_names || fail "a run after an edition expired succeeds"
 expect_calls '^psa unpin flightbag-ipns/faa_nasr/2026-12-24/airspace.pmtiles bafyfile4' 1 "an expired edition is unpinned"
 expect_calls '^psa unpin someone-else' 0 "pins outside the prefix are left alone"
+# A name another node signs is resolved, and its product is pinned like the others; a name that
+# does not resolve keeps the pins its product already has.
+jq -n --argjson e "$(ipns_entry faa_ifr_low enroute-low.pmtiles 7 | jq '. + {ipfs_cid: "bafyfilelow"}')" \
+    '{schema_version: 2, disclaimer: "test", ipfs: null, entries: [$e]}' >"$scratch/ifr-low.json"
+low_cid="$(curl -fsS -X POST -F "file=@$scratch/ifr-low.json" \
+    "$base/api/v0/add?cid-version=1&raw-leaves=true&chunker=size-1048576&pin=true" | jq -r .Hash)"
+low_name="$(curl -fsS -X POST "$base/api/v0/key/gen?arg=operator-ifr-low" | jq -r .Id)"
+curl -fsS -X POST "$base/api/v0/name/publish?arg=/ipfs/$low_cid&key=operator-ifr-low" >/dev/null
+jq -cn '{cid: "bafyfilehigh", name: "flightbag-ipns/faa_ifr_high/2026-11-26/enroute-high.pmtiles", origins: ["/ip4/203.0.113.1/tcp/4001"]}' \
+    | curl -fsS -X POST -H "Authorization: Bearer test-token" --data-binary @- "$base/psa/pins" >/dev/null
+jq --arg low "$low_name" '. + {faa_ifr_low: $low, faa_ifr_high: "k51unresolvable"}' "$scratch/names.json" >"$scratch/all-names.json"
+forget_calls
+env IPFS_KUBO_RPC_URL="$base" IPFS_PIN_SERVICE_URL="$base/psa" IPFS_PIN_SERVICE_TOKEN=test-token \
+    "$root/scripts/ipns-pin-service.sh" "$scratch/all-names.json" "$scratch/ipns-state" 2>"$scratch/run.log" \
+    || { cat "$scratch/run.log" >&2; fail "a name that does not resolve must not fail the run"; }
+expect_calls "^psa pin flightbag-ipns/faa_ifr_low $low_cid" 1 "the product manifest of a name signed elsewhere is pinned"
+expect_calls '^psa pin flightbag-ipns/faa_ifr_low/2026-11-26/enroute-low.pmtiles bafyfilelow' 1 \
+    "the files of a product signed elsewhere are pinned"
+expect_calls '^psa unpin flightbag-ipns/faa_ifr_high' 0 "a product whose name does not resolve keeps its pins"
+expect_calls '^psa unpin ' 0 "the products signed here keep their pins"
+grep -q "faa_ifr_high (k51unresolvable) does not resolve" "$scratch/run.log" || fail "an unresolved name is reported"
 unknob psa-remote-node
 
 echo "ipfs-pinning checks passed"

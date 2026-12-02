@@ -164,6 +164,10 @@ class Handler(BaseHTTPRequestHandler):
             NAMES[KEYS[key]] = path
             record(f"kubo name {key} {path} lifetime={query.get('lifetime', '')} ttl={query.get('ttl', '')} seq={query.get('sequence', '')}")
             return self.reply(200, {"Name": KEYS[key], "Value": path})
+        if command == "name/resolve":
+            if query.get("arg") not in NAMES:
+                return self.reply(500, {"Message": "could not resolve name", "Type": "error"})
+            return self.reply(200, {"Path": NAMES[query["arg"]]})
         if command == "swarm/connect":
             record(f"kubo connect {query['arg']}")
             return self.reply(200, {"Strings": ["connect success"]})
