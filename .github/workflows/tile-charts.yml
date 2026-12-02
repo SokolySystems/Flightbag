@@ -1,9 +1,9 @@
 # Publishes the tile-service chart products (TAC, IFR Enroute Low and High) from the FAA chart
 # tile service once it carries the edition in force: harvests it into PMTiles, uploads it to the
-# edition's `airac-<date>` Release, has a throwaway node serve it to Filebase, and starts the
-# edition publisher so the rolling manifest, and from it the product IPNS names, list it. Every
-# step is `scripts/publish-tile-charts.sh`, idempotent; a run with nothing to build ends after
-# the plan job.
+# edition's `airac-<date>` Release, pushes it to Filebase as a CAR, and starts the edition
+# publisher so the rolling manifest, and from it the product IPNS names, list it. Every step is
+# `scripts/publish-tile-charts.sh`, idempotent; every run seeds the listed editions in force, so
+# one cut short is completed by the next.
 
 name: Publish Flightbag Tile Charts
 
@@ -29,6 +29,7 @@ jobs:
     timeout-minutes: 30
     outputs:
       editions: ${{ steps.pending.outputs.editions }}
+      seed: ${{ steps.pending.outputs.seed }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -74,14 +75,15 @@ jobs:
           done
           [ "$failed" -eq 0 ]
 
-  # Filebase fetches by CID from a peer, and only the Release holds the bytes of an edition
-  # built here. The `ipns-publish` environment holds the Filebase token and admits `main` alone.
+  # Filebase cannot fetch from a runner, which accepts no inbound connection, so the PMTiles are
+  # pushed to it; an edition the service already holds is skipped without a transfer.
+  # The `ipns-publish` environment holds the Filebase token and admits `main` alone.
   seed:
-    name: Serve the charts to Filebase
+    name: Push the charts to Filebase
     needs: [plan, build]
-    if: ${{ !cancelled() && needs.build.result != 'skipped' }}
+    if: ${{ !cancelled() && needs.plan.outputs.seed != '' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 90
     environment: ipns-publish
     steps:
       - uses: actions/checkout@v4
@@ -94,12 +96,12 @@ jobs:
       - name: Seed the pinning service
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          EDITIONS: ${{ needs.plan.outputs.editions }}
+          EDITIONS: ${{ needs.plan.outputs.seed }}
           IPFS_PIN_SERVICE_URL: https://api.filebase.io/v1/ipfs
+          IPFS_RPC_IMPORT_URL: https://rpc.filebase.io
           IPFS_PIN_SERVICE_TOKEN: ${{ secrets.FILEBASE_API_TOKEN }}
-          # A product is up to gigabytes; the service fetches it from this runner through NAT.
-          IPFS_PIN_TIMEOUT_S: "5400"
-          IPFS_RUN_BUDGET_S: "7200"
+          # Per product: one upload of at most about a gigabyte, then the pin of blocks Filebase holds.
+          IPFS_PIN_TIMEOUT_S: "900"
         run: |
           chmod +x "$RUNNER_TEMP/bin/flightbag"
           export FLIGHTBAG_BIN="$RUNNER_TEMP/bin/flightbag" WORK_DIR="$RUNNER_TEMP/work"

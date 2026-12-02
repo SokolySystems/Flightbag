@@ -31,6 +31,10 @@ if grep -Eq 'IPNS_KEY_' "$workflow"; then fail "the tile-chart workflow must nev
 if grep -Eq 'gh release|build-charts' "$workflow"; then
     fail "harvest and Release logic belongs in scripts/publish-tile-charts.sh, not the YAML"
 fi
+grep -q 'IPFS_RPC_IMPORT_URL: https://rpc.filebase.io' "$workflow" || fail "the seed must push CARs to Filebase's RPC"
+grep -q "EDITIONS: \${{ needs.plan.outputs.seed }}" "$workflow" || fail "the seed must take the plan's seed list, so a listed edition is seeded on every run"
+grep -q "if: \${{ !cancelled() && needs.plan.outputs.seed != '' }}" "$workflow" \
+    || fail "the seed must run whenever an edition is listed, not only after a build"
 [ "$(wc -l <"$root/scripts/publish-tile-charts.sh")" -le 500 ] || fail "scripts/publish-tile-charts.sh outgrew 500 lines; split it"
 
 # --- 2. Script against fakes ---------------------------------------------------------------
@@ -144,6 +148,8 @@ for name in ifr_high.pmtiles ifr_high.pmtiles.sha256 ifr_high.pmtiles.cid.json c
 done
 run_tiles "$now" pending || { show; fail "pending after a build exited non-zero"; }
 grep -qx 'editions=vfr_terminal/2026-10-29 ifr_low/2026-10-29' "$scratch/output" || { show; fail "a listed product is not pending"; }
+grep -qx 'seed=vfr_terminal/2026-10-29 ifr_low/2026-10-29 ifr_high/2026-10-29' "$scratch/output" \
+    || { show; fail "every listed or pending edition in force is seeded"; }
 if run_tiles "$now" build ifr_high/2026-10-29; then fail "a listed edition must not be rebuilt"; fi
 if run_tiles "2026-11-05T00:00:00Z" alarm; then fail "products not built must still alarm"; fi
 if grep -q '::error::ifr_high' "$scratch/run.log"; then fail "the alarm must stay quiet for a listed product"; fi
@@ -163,13 +169,16 @@ expect_json "$site/manifest.json" '[.entries[] | select(.authority == "faa_ifr_h
     "a tile-service edition is listed by CID"
 expect_log '^build charts' 0 "the publisher must not build tile-service products"
 
-# Seed: the service must end up holding the edition; only this product's expired pins go.
+# Seed: the PMTiles are pushed as a CAR and pinned by name; nothing is fetched from this runner,
+# and only this product's expired pins go.
+command -v "${IPFS_BIN:-ipfs}" >/dev/null || fail "the seed guard needs Kubo (scripts/install-kubo.sh)"
 provider="$scratch/provider"
 mkdir -p "$provider"
 exec 3< <(exec python3 "$root/scripts/testing/fake_ipfs.py" "$provider")
 fake_pid=$!
 read -r port <&3 || fail "fake IPFS provider did not start"
-psa="http://127.0.0.1:$port/psa"
+base="http://127.0.0.1:$port"
+psa="$base/psa"
 touch "$provider/knobs/psa-remote-node"
 for name in flightbag-airac-ifr_high-2026-09-03 flightbag-airac-ifr_low-2026-09-03 flightbag-airac-2026-09-03 flightbag-airac-chart-sets-2026-09-03 flightbag-ipns/old; do
     id="$(jq -cn --arg n "$name" '{cid: "bafy-\($n)", name: $n, origins: ["/ip4/192.0.2.1/tcp/4001"]}' \
@@ -177,14 +186,43 @@ for name in flightbag-airac-ifr_high-2026-09-03 flightbag-airac-ifr_low-2026-09-
     curl -fsS -H "Authorization: Bearer test-token" "$psa/pins/$id" >/dev/null
 done
 rm "$provider/knobs/psa-remote-node"
-seed_env=(IPFS_KUBO_RPC_URL="http://127.0.0.1:$port" IPFS_PIN_SERVICE_URL="$psa" IPFS_PIN_SERVICE_TOKEN=test-token IPFS_PIN_POLL_S=0)
+seed_env=(IPFS_RPC_IMPORT_URL="$base" IPFS_PIN_SERVICE_URL="$psa" IPFS_PIN_SERVICE_TOKEN=test-token IPFS_PIN_POLL_S=0)
+imports() { grep -c "^POST /api/v0/dag/import" "$provider/requests" || true; }
+cid="$(jq -r '.cid' "$rel/ifr_high.pmtiles.cid.json")"
+
+touch "$provider/knobs/import-unauthorized"
+if run_tiles "$now" "${seed_env[@]}" seed ifr_high/2026-10-29; then fail "a refused token must fail the seed"; fi
+rm "$provider/knobs/import-unauthorized"
+grep -q 'ifr_high 2026-10-29: the pinning service refused the token' "$scratch/run.log" || { show; fail "a refused token must be named"; }
+touch "$provider/knobs/import-fails"
+if run_tiles "$now" "${seed_env[@]}" seed ifr_high/2026-10-29; then fail "a failed import must fail the seed"; fi
+rm "$provider/knobs/import-fails"
+grep -q 'the next run sends it again' "$scratch/run.log" || { show; fail "a failed import must say it is retried"; }
 touch "$provider/knobs/psa-stuck"
 if run_tiles "$now" "${seed_env[@]}" IPFS_PIN_TIMEOUT_S=1 seed ifr_high/2026-10-29; then fail "a seed left queued must fail"; fi
 rm "$provider/knobs/psa-stuck"
 if grep -q 'psa unpin' "$provider/log"; then fail "a failed seed must remove nothing"; fi
+
+\cp -f "$rel/ifr_high.pmtiles.cid.json" "$scratch/cid.keep"
+jq '.sha256_hex = "0000"' "$scratch/cid.keep" >"$rel/ifr_high.pmtiles.cid.json"
+if run_tiles "$now" "${seed_env[@]}" seed ifr_high/2026-10-29; then fail "a PMTiles that differs from its CID record must not be seeded"; fi
+\cp -f "$scratch/cid.keep" "$rel/ifr_high.pmtiles.cid.json"
+
 run_tiles "$now" "${seed_env[@]}" seed ifr_high/2026-10-29 || { show; fail "seeding failed"; }
-grep -q 'the pinning service holds' "$scratch/run.log" || { show; fail "the seed must confirm the pin"; }
+grep -q "the pinning service holds $cid" "$scratch/run.log" || { show; fail "the seed must confirm the pin"; }
+grep -qx "rpc import $cid pin-roots=false" "$provider/log" || { cat "$provider/log" >&2; fail "the PMTiles must arrive as a CAR whose root is its listed CID"; }
+curl -fsS -H "Authorization: Bearer test-token" "$psa/pins?cid=$cid&status=pinned" \
+    | jq -e '[.results[].pin.name] | index("flightbag-airac-ifr_high-2026-10-29/ifr_high.pmtiles")' >/dev/null \
+    || fail "the PMTiles must be pinned under its product's name"
+grep -q '^kubo \|origins' "$provider/log" && { cat "$provider/log" >&2; fail "the seed must not serve the PMTiles from a node"; }
 [ "$(grep -c 'psa unpin' "$provider/log")" = 1 ] || { cat "$provider/log" >&2; fail "exactly one expired pin of this product must go"; }
 grep -q 'psa unpin flightbag-airac-ifr_high-2026-09-03 ' "$provider/log" || { cat "$provider/log" >&2; fail "the product's expired pin must go"; }
+
+# A held edition is not sent again: every run seeds every listed edition, cheaply.
+before="$(imports)"
+run_tiles "$now" "${seed_env[@]}" seed ifr_high/2026-10-29 || { show; fail "reseeding failed"; }
+[ "$(imports)" = "$before" ] || fail "an edition the service holds must not be sent again"
+run_tiles "$now" "${seed_env[@]}" seed ifr_low/2026-10-29 || { show; fail "seeding an unlisted edition must be a no-op"; }
+grep -q 'nothing to seed' "$scratch/run.log" || { show; fail "an unlisted edition has nothing to seed"; }
 
 echo "tile-chart checks passed"

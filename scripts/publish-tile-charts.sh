@@ -8,13 +8,14 @@
 #
 #   pending                lists `<product>/<date>` for every product whose edition in force is
 #                          not on its Release and that the service already carries, as
-#                          `editions=...` in $GITHUB_OUTPUT (and on stdout)
+#                          `editions=...`, and every edition in force that is or will be on its
+#                          Release, as `seed=...`, in $GITHUB_OUTPUT (and on stdout)
 #   build <product>/<date> harvests the edition (`flightbag build-charts`), checks the service
 #                          did not change edition meanwhile, uploads the PMTiles and `.sha256`,
 #                          then its manifest and `.cid.json`, which make the publisher list it
-#   seed <product>/<date>  serves the PMTiles on the Release from a throwaway node until the
-#                          pinning service holds it, then drops this product's pins of expired
-#                          editions there
+#   seed <product>/<date>  pushes the PMTiles on the Release to the pinning service as a CAR
+#                          and pins it there, unless the service already holds it, then drops
+#                          this product's pins of expired editions there
 #   alarm                  fails when the edition in force of a product is not on its Release
 #                          ALARM_HOURS after its effective time, naming the service's edition
 #
@@ -26,7 +27,7 @@
 #   ARCGIS_ITEMS_URL    ArcGIS item metadata base (default https://www.arcgis.com/sharing/rest/content/items)
 #   CHART_THREADS       build: harvest threads                 (default 16)
 #   ALARM_HOURS         alarm: hours after the effective time  (default 72)
-#   IPFS_*              seed: as for `scripts/ipfs-pin.sh`
+#   IPFS_*              seed: as for `scripts/ipfs-pin.sh` and `scripts/ipfs-car.sh`
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -34,6 +35,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/scripts/edition-products.sh"
 # shellcheck source=scripts/ipfs-pin.sh
 source "$ROOT/scripts/ipfs-pin.sh"
+# shellcheck source=scripts/ipfs-car.sh
+source "$ROOT/scripts/ipfs-car.sh"
 
 BIN="${FLIGHTBAG_BIN:-$ROOT/target/release/flightbag}"
 GH="${GH_BIN:-gh}"
@@ -45,6 +48,9 @@ warn() { echo "warning: $*" >&2; }
 die() {
   echo "error: $*" >&2
   exit 1
+}
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
 }
 plan_at() { if [ -n "${1:-}" ]; then "$BIN" plan --now "$1"; else "$BIN" plan; fi; }
 tile_products() {
@@ -76,13 +82,16 @@ service_edition() {
   printf '%s-%02d-%02d\n' "$year" "$((10#${BASH_REMATCH[1]}))" "$((10#${BASH_REMATCH[2]}))"
 }
 
+# Every listed edition in force is seeded on every run: a seed cut short is completed by the
+# next one, and one that finds the service holding the edition sends nothing.
 pending() {
-  local plan product date carried editions=()
+  local plan product date carried editions=() seeds=()
   plan="$(plan_at "${NOW_UTC:-}")"
   for product in $(tile_products); do
     date="$(in_force "$plan" "$product")"
     if release_lists "$product" "$date"; then
       log "$product $date: listed on airac-$date"
+      seeds+=("$product/$date")
       continue
     fi
     carried="$(service_edition "$product")"
@@ -92,8 +101,9 @@ pending() {
     fi
     log "$product $date: the tile service carries it"
     editions+=("$product/$date")
+    seeds+=("$product/$date")
   done
-  echo "editions=${editions[*]:-}" | tee -a "${GITHUB_OUTPUT:-/dev/null}"
+  printf 'editions=%s\nseed=%s\n' "${editions[*]:-}" "${seeds[*]:-}" | tee -a "${GITHUB_OUTPUT:-/dev/null}"
 }
 
 build() {
@@ -132,12 +142,12 @@ build() {
   rm -rf "$dir"
 }
 
-# The pinning service fetches by CID from a peer, and only the Release holds the bytes of an
-# edition built here, so this run's node serves them until the service has them; a pin still
-# queued when the node stops would never complete, so anything short of `pinned` fails.
+# The pinning service cannot fetch from a CI runner, which accepts no inbound connection, so
+# the PMTiles are pushed to it. Anything short of `pinned` fails, and the next run sends it again.
 seed() {
-  local product="${1%%/*}" date="${1#*/}" artifact dir directory plan prefix
+  local product="${1%%/*}" date="${1#*/}" artifact dir cid plan prefix outcome=0
   : "${IPFS_PIN_SERVICE_URL:?seed needs IPFS_PIN_SERVICE_URL}" "${IPFS_PIN_SERVICE_TOKEN:?seed needs IPFS_PIN_SERVICE_TOKEN}"
+  IPFS_PIN_SERVICE_URL="${IPFS_PIN_SERVICE_URL%/}"
   product_chart_series "$product" >/dev/null || die "'$product' is not a tile-service product"
   if ! release_lists "$product" "$date"; then
     log "$product $date: not on airac-$date, nothing to seed"
@@ -149,14 +159,15 @@ seed() {
   prefix="flightbag-airac-$product-"
   dir="$(mkdir -p "$WORK/seed" && cd "$WORK/seed" && pwd)/$date"
   rm -rf "$dir"
-  "$GH" release download "airac-$date" -p "$artifact" -p "$artifact.sha256" -p "$artifact.cid.json" -D "$dir"
-  directory="$("$BIN" ipfs-dir --cycle-dir "$dir" | jq -er '.directory_cid')" \
-    || die "$product $date: the downloaded edition has no directory CID"
-  IPFS_PIN_PREFIX="$prefix" FLIGHTBAG_BIN="$BIN" "$ROOT/scripts/ipfs-pin.sh" "$dir"
+  "$GH" release download "airac-$date" -p "$artifact" -p "$artifact.cid.json" -D "$dir"
+  cid="$(jq -er '.cid' "$dir/$artifact.cid.json")" || die "$product $date: $artifact.cid.json names no CID"
+  [ "$(sha256_of "$dir/$artifact")" = "$(jq -r '.sha256_hex' "$dir/$artifact.cid.json")" ] \
+    || die "$product $date: $artifact does not match $artifact.cid.json"
+  ipfs_car_push "$dir/$artifact" "$cid" "$prefix$date/$artifact" || outcome=$?
   rm -rf "$dir"
-  IPFS_PIN_SERVICE_URL="${IPFS_PIN_SERVICE_URL%/}"
-  psa_holds "$directory" || die "$product $date: the pinning service does not hold $directory"
-  log "$product $date: the pinning service holds $directory"
+  [ "$outcome" -ne 3 ] || die "$product $date: the pinning service refused the token"
+  [ "$outcome" -eq 0 ] || die "$product $date: the pinning service does not hold $cid; the next run sends it again"
+  log "$product $date: the pinning service holds $cid"
 
   # A pin is dropped only once its edition has expired: its date is before the one in force.
   plan="$(plan_at "${NOW_UTC:-}")"
