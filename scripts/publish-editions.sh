@@ -5,6 +5,9 @@
 #     cycle dates and that instant, so a run straddling a cutover cannot change its mind;
 #   - an edition is rebuilt only when its `airac-<date>` Release lacks an asset, or the upstream
 #     validators or artifact format recorded at its last build differ from the current ones;
+#   - a published edition is never re-encoded from the same upstream input, since consumers hold
+#     it by CID: a rebuild (re-post, new format, FORCE_REBUILD) replaces it only when its
+#     upstream SHA-256 changed, warning that the CID changes (`may_replace_published`);
 #   - `current`/`upcoming` come from `flightbag index`, a pure function of the published
 #     editions and the instant, never from which trigger started the run;
 #   - a failing `upcoming` edition is reported and skipped; a missing `current` NASR edition
@@ -23,7 +26,7 @@
 #   CACHE_DIR       upstream download cache           (default data/cache)
 #   NOW_UTC         instant override YYYY-MM-DDTHH:MM:SSZ (default wall clock)
 #   LIVE_INDEX_URL  deployed cycles.json (manifest.json beside it); identical files skip the redeploy
-#   FORCE_REBUILD   true rebuilds both editions of every product
+#   FORCE_REBUILD   true rebuilds both editions of every product, replacing as above
 #   FORCE_DEPLOY    true stages the site even when the index is unchanged
 #   DRY_RUN         true builds and stages locally but performs no Release write and pins nothing
 #   GITHUB_OUTPUT   receives deploy=<bool> and required_failed=<bool>
@@ -189,6 +192,7 @@ ensure_edition() {
     problem "$slot" "$product $date: built $artifact does not match its .sha256 companion"
     return 0
   fi
+  may_replace_published "$product" "$date" "$slot" "$out" "$fingerprint" "$assets" || return 0
   if ! upload_edition "$product" "$date" "$slot" "$out" "$fingerprint" "$assets"; then
     problem "$slot" "$product $date: Release upload failed"
   fi
