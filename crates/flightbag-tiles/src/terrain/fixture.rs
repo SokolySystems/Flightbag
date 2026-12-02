@@ -84,7 +84,7 @@ pub fn write_archive_with(
         .unwrap();
     for &id in ids {
         writer
-            .add_raw_tile(TileCoord::from(TileId::new(id).unwrap()), &body(id))
+            .add_tile(TileCoord::from(TileId::new(id).unwrap()), &body(id))
             .unwrap();
     }
     writer.finalize().unwrap();
