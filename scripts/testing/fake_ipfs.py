@@ -150,6 +150,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(401, {"Message": "unauthorized"})
             if knob("import-fails"):
                 return self.reply(500, {"Message": "import failed", "Type": "error"})
+            if query.get("pin-roots", "true") != "true":
+                message = "pin-roots=false is not supported: Filebase only imports CARs whose roots it can retain"
+                return self.reply(400, {"Message": message, "Code": 1, "Type": "error"})
+            root = None
             car = multipart_payload(self.headers["Content-Type"], body)
             header_len, at = varint(car, 0)
             at += header_len
@@ -166,9 +170,13 @@ class Handler(BaseHTTPRequestHandler):
                 cid = cid_of(codec, block)
                 BLOCKS[cid] = block
                 IMPORTED.add(cid)
-                record(f"rpc import {cid} pin-roots={query.get('pin-roots', 'true')}")
+                root = root or cid  # `ipfs dag export` writes the root first
                 at = end
-            return self.reply(200, b"")
+            # As at Filebase, the import is itself a pin, listed by the Pinning Service API.
+            if root and not knob("psa-stuck"):
+                PSA_PINS.append({"requestid": f"import-{len(PSA_PINS) + 1}", "status": "pinned", "pin": {"cid": root, "name": root}})
+            record(f"rpc import {root}")
+            return self.reply(200, {"Root": {"Cid": {"/": root}, "PinErrorMsg": ""}})
         if command == "cat":
             if query.get("arg") not in BLOCKS:
                 return self.reply(500, {"Message": "block not found", "Type": "error"})
