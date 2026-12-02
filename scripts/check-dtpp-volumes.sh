@@ -6,7 +6,8 @@
 # full edition on time and intact: posting detection, the pack contents (STARs in, minimums
 # and deleted rows out, shared plates once), reproducible bytes, the split of a volume over the
 # limit, the marker uploaded last, the volume-list guard, the edition publisher listing exactly
-# the marked packs, the IPNS fold behind the `faa_dtpp` name, the Filebase seed and the alarm.
+# the marked packs, the IPNS fold behind the `faa_dtpp` name, the Filebase seed (CAR push, per-pack pins,
+# seed-only reruns) and the alarm.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -30,6 +31,8 @@ if grep -Eq 'flightbag-airac-pages|flightbag-chart-sets' "$workflow"; then fail 
 grep -q 'scripts/publish-dtpp-volumes.sh alarm' "$workflow" || fail "the hand-over alarm must run"
 grep -q 'gh workflow run airac-pages.yml' "$workflow" || fail "published volumes must trigger the publisher"
 grep -q 'IPFS_PIN_SERVICE_TOKEN: ${{ secrets.FILEBASE_API_TOKEN }}' "$workflow" || fail "the seed must use the Filebase token"
+grep -q 'IPFS_RPC_IMPORT_URL: https://rpc.filebase.io' "$workflow" || fail "the seed must push CARs to Filebase's RPC"
+grep -q "EDITIONS: \${{ needs.plan.outputs.seed }}" "$workflow" || fail "the seed must take the plan's seed list, so seed-only runs work"
 # The seed job needs the Filebase token only; IPNS keys stay with the publisher's signing job.
 if grep -q 'IPNS_KEY' "$workflow"; then fail "the volume workflow must never see an IPNS key"; fi
 if grep -Eq 'gh release|build-dtpp-volumes' "$workflow"; then
@@ -246,7 +249,8 @@ ipns two "$scratch/stale.json" "$manifest"
 curl -fsS "$base/ipfs/$(cat "$scratch/ipns-state-two/faa_dtpp.cid")" >"$scratch/product.json"
 expect_json "$scratch/product.json" '[.entries[].file] == ["dtpp-ne-2.bin"]' "a product never mixes entries of two manifests"
 
-# --- 9. Seed: the service must hold the packs; only this command's expired pins go ----------
+# --- 9. Seed: every pack is pushed as a CAR and pinned by name; nothing is fetched from us ---
+command -v "${IPFS_BIN:-ipfs}" >/dev/null || fail "the seed guard needs Kubo (scripts/install-kubo.sh)"
 psa="$base/psa"
 touch "$provider/knobs/psa-remote-node"
 for name in flightbag-airac-dtpp-volumes-2026-10-29 flightbag-airac-dtpp-volumes-2026-11-26 flightbag-airac-chart-sets-2026-09-03 flightbag-airac-2026-10-29; do
@@ -255,15 +259,64 @@ for name in flightbag-airac-dtpp-volumes-2026-10-29 flightbag-airac-dtpp-volumes
     curl -fsS -H "Authorization: Bearer test-token" "$psa/pins/$id" >/dev/null
 done
 rm "$provider/knobs/psa-remote-node"
-seed_env=(IPFS_KUBO_RPC_URL="$base" IPFS_PIN_SERVICE_URL="$psa" IPFS_PIN_SERVICE_TOKEN=test-token IPFS_PIN_POLL_S=0)
+# No Kubo RPC: the seed must not need a node of its own, nor offer one to the service.
+seed_env=(IPFS_RPC_IMPORT_URL="$base" IPFS_PIN_SERVICE_URL="$psa" IPFS_PIN_SERVICE_TOKEN=test-token IPFS_PIN_POLL_S=0)
+packs="$(jq -r '.files[].file' "$upc/$marker")"
+pack_count="$(grep -c . <<<"$packs")"
+[ "$pack_count" -gt 1 ] || fail "the seed guard needs an edition of several packs"
+imports() { grep -c "^POST /api/v0/dag/import" "$provider/requests" || true; }
+
+touch "$provider/knobs/import-unauthorized"
+if run_volumes "$now" "${seed_env[@]}" seed 2026-12-24; then fail "a refused token must fail the seed"; fi
+rm "$provider/knobs/import-unauthorized"
+grep -q 'refused the token' "$scratch/run.log" || { show; fail "a refused token must be named"; }
+[ "$(imports)" = 1 ] || fail "after a refused token no further pack may be sent"
+
+touch "$provider/knobs/import-fails"
+if run_volumes "$now" "${seed_env[@]}" seed 2026-12-24; then fail "a failed import must fail the seed"; fi
+rm "$provider/knobs/import-fails"
+[ "$(imports)" = "$((1 + pack_count))" ] || fail "a failed import must not stop the other packs"
+grep -q "does not hold $pack_count pack(s)" "$scratch/run.log" || { show; fail "the seed must count the packs it could not place"; }
+
 touch "$provider/knobs/psa-stuck"
-if run_volumes "$now" "${seed_env[@]}" IPFS_PIN_TIMEOUT_S=1 seed 2026-12-24; then fail "a seed that leaves its pin queued must fail"; fi
+if run_volumes "$now" "${seed_env[@]}" IPFS_PIN_TIMEOUT_S=1 seed 2026-12-24; then fail "a seed that leaves a pin queued must fail"; fi
 rm "$provider/knobs/psa-stuck"
 grep -q 'psa unpin' "$provider/log" && fail "a failed seed must remove nothing"
+
+: >"$provider/log"
+if run_volumes "$now" "${seed_env[@]}" SEED_FILE=dtpp-xx-9.bin seed 2026-12-24; then fail "SEED_FILE must name a pack of the edition"; fi
+before="$(imports)"
+run_volumes "$now" "${seed_env[@]}" SEED_FILE="$(head -n 1 <<<"$packs")" seed 2026-12-24 || { show; fail "seeding one pack failed"; }
+grep -q 'holds every pack asked for' "$scratch/run.log" || { show; fail "a one-pack seed must say what it covered"; }
+[ "$(imports)" = "$((before + 1))" ] || fail "a one-pack seed must send exactly that pack"
 run_volumes "$now" "${seed_env[@]}" seed 2026-12-24 || { show; fail "seeding failed"; }
-grep -q 'the pinning service holds' "$scratch/run.log" || { show; fail "the seed must confirm the pin"; }
+grep -q 'the pinning service holds every pack' "$scratch/run.log" || { show; fail "the seed must confirm every pack"; }
+while IFS= read -r pack; do
+    cid="$(jq -r '.cid' "$upc/$pack.cid.json")"
+    grep -qx "rpc import $cid pin-roots=false" "$provider/log" || { cat "$provider/log" >&2; fail "$pack must arrive as a CAR whose root is its listed CID, unpinned"; }
+    curl -fsS -H "Authorization: Bearer test-token" "$psa/pins?cid=$cid&status=pinned" \
+        | jq -e --arg n "flightbag-airac-dtpp-volumes-2026-12-24/$pack" '[.results[].pin.name] | index($n)' >/dev/null \
+        || fail "$pack must be pinned under its own name"
+done <<<"$packs"
+grep -q '^kubo \|origins' "$provider/log" && { cat "$provider/log" >&2; fail "the seed must not serve the packs from a node"; }
 [ "$(grep -c 'psa unpin' "$provider/log")" = 1 ] || { cat "$provider/log" >&2; fail "exactly one expired pin of this command must go"; }
 grep -q 'psa unpin flightbag-airac-dtpp-volumes-2026-10-29 ' "$provider/log" || { cat "$provider/log" >&2; fail "the expired seed pin must go"; }
+
+before="$(imports)"
+run_volumes "$now" "${seed_env[@]}" seed 2026-12-24 || { show; fail "reseeding failed"; }
+[ "$(imports)" = "$before" ] || fail "a rerun must not send packs the service holds"
+
+first="$(head -n 1 <<<"$packs")"
+cp "$upc/$first" "$scratch/pack.bak"
+printf 'tampered' >>"$upc/$first"
+if run_volumes "$now" "${seed_env[@]}" seed 2026-12-24; then fail "a pack that differs from its CID record must fail the seed"; fi
+grep -q "$first does not match" "$scratch/run.log" || { show; fail "the mismatching pack must be named"; }
+\cp -f "$scratch/pack.bak" "$upc/$first"
+
+run_volumes "$now" SEED_ONLY=true DTPP_DATE=2026-12-24 pending || { show; fail "seed-only planning failed"; }
+grep -qx 'editions=' "$scratch/output" && grep -qx 'seed=2026-12-24' "$scratch/output" \
+    || { show; fail "seed-only must seed the listed edition and build nothing"; }
+if run_volumes "$now" SEED_ONLY=true DTPP_DATE=2027-01-21 pending; then fail "seed-only must refuse an edition that is not listed"; fi
 
 # --- 10. Alarm: 2026-12-24T09:01Z is the upcoming effective time; the window opens 7 days before.
 rm "$upc/$marker"

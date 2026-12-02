@@ -13,6 +13,7 @@ bytes is caught rather than echoed. Files under <state-dir>:
     knobs/     an empty file named after a fault switches that fault on:
                  wrong-cid  psa-wrong-cid  psa-stuck
                  psa-remote-node (the service's source is a node other than this fake)
+                 import-unauthorized (`dag/import` refuses the token)  import-fails
                  gateway-200  gateway-no-cors  gateway-bad-range  gateway-down
 """
 
@@ -33,6 +34,7 @@ NAMES = {}
 BLOCKS = {}  # cid -> bytes (a whole single-leaf file, or a directory node)
 KUBO_PINS = {}  # cid -> name
 PSA_PINS = []  # {"requestid", "status", "pin": {"cid", "name", "origins"}}
+IMPORTED = set()  # CIDs whose blocks arrived through `dag/import`, as at a pinning service
 
 
 def cid_of(codec, block):
@@ -142,6 +144,31 @@ class Handler(BaseHTTPRequestHandler):
                 KUBO_PINS[cid] = query.get("pin-name", "")
             record(f"kubo add {query.get('pin-name', '')} {cid}")
             return self.reply(200, {"Name": "file", "Hash": cid, "Size": str(len(data))})
+        if command == "dag/import":
+            # The pinning service's RPC: token-checked, and every block must hash to its CID.
+            if self.headers.get("Authorization") != f"Bearer {TOKEN}" or knob("import-unauthorized"):
+                return self.reply(401, {"Message": "unauthorized"})
+            if knob("import-fails"):
+                return self.reply(500, {"Message": "import failed", "Type": "error"})
+            car = multipart_payload(self.headers["Content-Type"], body)
+            header_len, at = varint(car, 0)
+            at += header_len
+            while at < len(car):
+                section_len, at = varint(car, at)
+                end = at + section_len
+                version, cursor = varint(car, at)
+                codec, cursor = varint(car, cursor)
+                code, cursor = varint(car, cursor)
+                size, cursor = varint(car, cursor)
+                digest, block = car[cursor : cursor + size], car[cursor + size : end]
+                if version != 1 or code != 0x12 or hashlib.sha256(block).digest() != digest:
+                    return self.reply(400, {"Message": "block does not match its CID", "Type": "error"})
+                cid = cid_of(codec, block)
+                BLOCKS[cid] = block
+                IMPORTED.add(cid)
+                record(f"rpc import {cid} pin-roots={query.get('pin-roots', 'true')}")
+                at = end
+            return self.reply(200, b"")
         if command == "cat":
             if query.get("arg") not in BLOCKS:
                 return self.reply(500, {"Message": "block not found", "Type": "error"})
@@ -210,7 +237,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/pins" and self.command == "POST":
             wanted = json.loads(body)
             # The service can only fetch what the node named in `origins` holds.
-            if not wanted.get("origins") or not (knob("psa-remote-node") or wanted["cid"] in BLOCKS):
+            # Imported blocks are already at the service, so such a pin needs no origin.
+            imported = wanted["cid"] in IMPORTED
+            if not (imported or wanted.get("origins")) or not (knob("psa-remote-node") or wanted["cid"] in BLOCKS):
                 return self.reply(400, {"error": {"reason": "BAD_REQUEST"}})
             # Filebase refuses a second pin under a name already in the bucket.
             if any(p["pin"].get("name") == wanted.get("name") for p in PSA_PINS):
