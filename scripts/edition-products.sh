@@ -82,8 +82,9 @@ product_cid_record() { echo "$(product_artifact "$1").cid.json"; }
 # A series published sheet by sheet: `chartpack-build --split-dir` writes one pack per sheet
 # and `flightbag chart-set` lays them out as cycle artifacts, each with its `.sha256`, its
 # `.cid.json` and a `chart_<authority>.<sheet>.json` manifest (storage `release_only`: Release
-# assets kept off the static site). An operator builds and uploads a set
-# (`scripts/publish-chart-set.sh`); the set's marker is uploaded last, so its presence means
+# assets kept off the static site). The chart-set workflow builds and uploads a set once its
+# bundle is posted (`scripts/publish-chart-set-auto.sh`, through `scripts/publish-chart-set.sh`,
+# which an operator can also run); the set's marker is uploaded last, so its presence means
 # every sheet of the set is on the Release, and only then are the sheets listed.
 
 CHART_SETS="vfr_sectional_chartpack"
@@ -111,3 +112,35 @@ chart_set_cycle_grid() {
 }
 
 chart_set_marker() { echo "$1.upstream.json"; }
+
+# --- Chart-set upstream and encoder (`publish-chart-set-auto.sh`) -----------------------------
+# Where the authority posts the bundle of the edition whose `flightbag plan` folder date is $2.
+# AERONAV_URL replaces the host so the guards can serve a bundle from disk.
+chart_set_upstream_url() {
+  case "$1" in
+    vfr_sectional_chartpack) echo "${AERONAV_URL:-https://aeronav.faa.gov}/visual/$2/All_Files/Sectional.zip" ;;
+    *) return 1 ;;
+  esac
+}
+
+# The authority named in the provenance the encoder embeds in every sheet and its catalogue.
+# Sheet bytes, and so their CIDs, depend on it.
+chart_set_upstream_authority() {
+  case "$1" in
+    vfr_sectional_chartpack) echo "faa_vfr_sectional" ;;
+    *) return 1 ;;
+  esac
+}
+
+# `chartpack-build` arguments besides the bundle, the output and the provenance, one per line.
+# Paths are relative to the encoder's source tree, which carries the reviewed overrides.
+chart_set_encoder_args() {
+  case "$1" in
+    vfr_sectional_chartpack)
+      printf '%s\n' --body earth --profile faa-sectional \
+        --overrides crates/maplibre-chartpack-build/overrides/faa-sectional.json \
+        --title "FAA VFR Sectional Charts"
+      ;;
+    *) return 1 ;;
+  esac
+}

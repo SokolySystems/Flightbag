@@ -30,8 +30,10 @@
 #   IPFS_RUN_BUDGET_S       pinning starts no further cycle after this many seconds (default 900)
 #   IPFS_PIN_POLL_S         pause between pinning-service status polls (default 5)
 #   IPFS_PROBE_BYTES        length of each probed byte range (default 16384)
+#   IPFS_PIN_PREFIX         start of every pin name, and of those retention may remove
+#                           (default flightbag-airac-)
 
-IPFS_PIN_PREFIX="flightbag-airac-"
+IPFS_PIN_PREFIX="${IPFS_PIN_PREFIX:-flightbag-airac-}"
 IPFS_PIN_RECORD="ipfs-pin.json"
 IPFS_PIN_TIMEOUT_S="${IPFS_PIN_TIMEOUT_S:-300}"
 IPFS_RUN_BUDGET_S="${IPFS_RUN_BUDGET_S:-900}"
@@ -405,8 +407,10 @@ upload_chart_set() {
   marker="$(chart_set_marker "$chart_set")"
   compgen -G "$dir/chart_${authority}.*.json" >/dev/null || return 0
   if ! "$gh" release view "$tag" --json tagName >/dev/null 2>&1; then
+    # `publish-editions.sh` lifts the prerelease flag once the edition is effective; until then
+    # the Release must not become `releases/latest`.
     "$gh" release create "$tag" --title "Flightbag FAA editions — ${date} [Experimental Prototype]" \
-      --notes "**EXPERIMENTAL PROTOTYPE — NOT FOR NAVIGATION OR FLIGHT.** Cycle-stamped FAA editions effective ${date}T09:01:00Z. Verify every artifact against its .sha256 companion." || return 1
+      --prerelease --latest=false --notes "**EXPERIMENTAL PROTOTYPE — NOT FOR NAVIGATION OR FLIGHT.** Cycle-stamped FAA editions effective ${date}T09:01:00Z. Verify every artifact against its .sha256 companion." || return 1
   fi
   "$gh" release delete-asset "$tag" "$marker" -y >/dev/null 2>&1 || true
   for manifest in "$dir"/chart_"$authority".*.json; do

@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # Chart-set side of the edition publisher; sourced by `publish-editions.sh`, never executed.
-# The set table lives in `edition-products.sh`; operators publish sets with
-# `publish-chart-set.sh`.
+# The set table lives in `edition-products.sh`; sets are published with `publish-chart-set.sh`,
+# from CI by `publish-chart-set-auto.sh`.
 
 # Lists the sheets of chart set `chart_set` from Release `tag` in `dir`: every sheet companion is
 # fetched (the cycle directory links them all), and the sheet manifests only when the set's
