@@ -11,6 +11,8 @@ use crate::archive::{ArchiveError, RasterArchiveParams, write_raster_pmtiles_arc
 use crate::ipfs::{ArtifactStorage, IpfsOptions, IpfsPublication, annotate_entries};
 use crate::{PROTOTYPE_DISCLAIMER, PublishedArtifactRecord, PublishedCycleManifest};
 
+mod dtpp_volumes;
+
 /// Canonical MapLibre VFR Sectional + TAC + 3D Airspace style JSON.
 pub const AIRSPACE_VFR_SECTIONAL_STYLE_JSON: &str =
     include_str!("../../../styles/airspace_vfr_sectional.json");
@@ -134,6 +136,13 @@ pub struct RollingEntry {
     pub max_zoom: u8,
     /// Geographic bounds `[min_lon, min_lat, max_lon, max_lat]`.
     pub bounds: [f64; 4],
+    /// Human label of an artifact that is one of several of its authority in a cycle
+    /// (`"Northeast 2"` for a d-TPP volume).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Two-letter state codes the artifact covers, for an authority split by region.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub states: Vec<String>,
 }
 
 /// Writes `harvested` raster chart tiles into a Hilbert-ordered `PMTiles` v3 archive (plus `.sha256`
@@ -388,6 +397,8 @@ pub fn build_rolling_manifest(
                 &nasr.airspace_pmtiles.file,
             );
             entries.push(RollingEntry {
+                title: None,
+                states: Vec::new(),
                 authority: "faa_nasr".to_owned(),
                 effective_date: nasr.effective_date,
                 expires_date: nasr.expires_date,
@@ -419,6 +430,8 @@ pub fn build_rolling_manifest(
             let url =
                 expand_url_template(url_template, &cifp.effective_date, &cifp.cifp_binary.file);
             entries.push(RollingEntry {
+                title: None,
+                states: Vec::new(),
                 authority: cifp.authority,
                 effective_date: cifp.effective_date,
                 expires_date: cifp.expires_date,
@@ -453,6 +466,8 @@ pub fn build_rolling_manifest(
                 &wpt.waypoints_binary.file,
             );
             entries.push(RollingEntry {
+                title: None,
+                states: Vec::new(),
                 authority: wpt.authority,
                 effective_date: wpt.effective_date,
                 expires_date: wpt.expires_date,
@@ -484,6 +499,8 @@ pub fn build_rolling_manifest(
             let url =
                 expand_url_template(url_template, &dtpp.effective_date, &dtpp.dtpp_binary.file);
             entries.push(RollingEntry {
+                title: None,
+                states: Vec::new(),
                 authority: dtpp.authority,
                 effective_date: dtpp.effective_date,
                 expires_date: dtpp.expires_date,
@@ -503,6 +520,11 @@ pub fn build_rolling_manifest(
                 mirror_urls: Vec::new(),
             });
         }
+
+        entries.extend(dtpp_volumes::read_dtpp_volume_entries(
+            &cycle_dir,
+            url_template,
+        )?);
 
         let files_iter = fs::read_dir(&cycle_dir).map_err(|source| ArchiveError::Io {
             path: cycle_dir.clone(),
@@ -538,6 +560,8 @@ pub fn build_rolling_manifest(
                 &chart.chart_pmtiles.file,
             );
             entries.push(RollingEntry {
+                title: None,
+                states: Vec::new(),
                 authority: chart.authority,
                 effective_date: chart.effective_date,
                 expires_date: chart.expires_date,
@@ -610,7 +634,7 @@ pub fn select_active_entry<'a>(
         .max_by(|a, b| a.effective_from_utc.cmp(&b.effective_from_utc))
 }
 
-fn expand_url_template(template: &str, effective_date: &str, file: &str) -> String {
+pub(crate) fn expand_url_template(template: &str, effective_date: &str, file: &str) -> String {
     template
         .replace("{date}", effective_date)
         .replace("{file}", file)

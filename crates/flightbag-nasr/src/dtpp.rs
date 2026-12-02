@@ -20,6 +20,8 @@ use thiserror::Error;
 use crate::cycles::ResolvedCycle;
 use crate::fetch::{FetchError, NasrArchiveFingerprint, Transport, UreqTransport};
 
+pub mod volumes;
+
 /// Official FAA 28-day `d-TPP` publication base directory.
 pub const DTPP_BASE_URL: &str = "https://aeronav.faa.gov/d-tpp";
 
@@ -35,7 +37,7 @@ pub const DEFAULT_DTPP_AIRPORTS: &[&str] = &[
     "N51",
 ];
 
-const DISCLAIMER: &str = "EXPERIMENTAL PROTOTYPE — NOT FOR NAVIGATION OR FLIGHT. \
+pub(crate) const DISCLAIMER: &str = "EXPERIMENTAL PROTOTYPE — NOT FOR NAVIGATION OR FLIGHT. \
 Unverified research and visualization output; never use for real-world navigation, flight planning, \
 or operational aviation decisions.";
 
@@ -137,7 +139,7 @@ pub struct PublishedDtppManifest {
 }
 
 /// Parsed plate metadata record extracted from `d-TPP_Metafile.xml` before PDF download.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ParsedDtppRecord {
     /// Preferred uppercase airport identifier (`ICAO` when present, else `FAA`).
     pub airport_ident: String,
@@ -837,7 +839,7 @@ fn fetch_all_pdfs(
     Ok(out)
 }
 
-fn fetch_one_pdf(
+pub(crate) fn fetch_one_pdf(
     transport: &dyn Transport,
     cycle: &ResolvedCycle,
     pdf_name: &str,
@@ -956,7 +958,7 @@ fn iap_priority(chart_name: &str) -> u8 {
     }
 }
 
-fn local_name_bytes(raw: &[u8]) -> String {
+pub(crate) fn local_name_bytes(raw: &[u8]) -> String {
     let slice = match raw.iter().rposition(|&b| b == b':') {
         Some(pos) => raw.get(pos + 1..).unwrap_or(raw),
         None => raw,
@@ -964,7 +966,7 @@ fn local_name_bytes(raw: &[u8]) -> String {
     String::from_utf8_lossy(slice).into_owned()
 }
 
-fn attr_value(elem: &BytesStart<'_>, target: &str) -> Option<String> {
+pub(crate) fn attr_value(elem: &BytesStart<'_>, target: &str) -> Option<String> {
     for attr_res in elem.attributes().with_checks(false) {
         let Ok(attr) = attr_res else {
             continue;

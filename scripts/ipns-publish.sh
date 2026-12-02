@@ -4,12 +4,14 @@
 #
 #   IPFS_KUBO_RPC_URL=http://127.0.0.1:5001 scripts/ipns-publish.sh <manifest>...
 #
-# Each <manifest> (a file or an http(s) URL) is a rolling manifest; for every authority, the
-# first manifest that lists it supplies all of its entries. Each authority's entries become a
-# product manifest of the same shape (`schema_version`, `disclaimer`, `ipfs`, `entries`) that
-# is pinned as `flightbag-ipns/<authority>` and published under the Kubo key
-# `flightbag-<authority>`, only when its CID changed since the last run. The product manifest
-# it replaces is then unpinned. Prints `{authority: name}` for every published authority.
+# Each <manifest> (a file or an http(s) URL) is a rolling manifest. A product is one authority,
+# or several folded into one (IPNS_FOLD); for every product, the first manifest that lists any
+# of its authorities supplies all of its entries, so a product never mixes manifests. Each
+# product's entries become a product manifest of the same shape (`schema_version`,
+# `disclaimer`, `ipfs`, `entries`) that is pinned as `flightbag-ipns/<product>` and published
+# under the Kubo key `flightbag-<product>`, only when its CID changed since the last run. The
+# product manifest it replaces is then unpinned. Prints `{product: name}` for every published
+# product.
 #
 # Keys are never created here: a key that exists nowhere but on the node would be lost with
 # it, so each is generated and backed up by an operator first (`ipfs key gen`, then
@@ -29,6 +31,8 @@
 #   IPNS_LIFETIME        record lifetime (default 8760h)
 #   IPNS_TTL             how long resolvers may cache a record (default 1h)
 #   IPNS_SEQUENCE        sequence of every record this run signs (default: Unix time now)
+#   IPNS_FOLD            JSON map of an authority to the product whose name lists its entries
+#                        (default: the d-TPP volume packs follow the `faa_dtpp` name)
 #   IPNS_EXPORT_DIR      when set, each published authority's signed record and product
 #                        manifest are written there as <authority>.ipns-record and
 #                        <authority>.car, for `ipfs name put` and `ipfs dag import` elsewhere
@@ -44,6 +48,9 @@ LIFETIME="${IPNS_LIFETIME:-8760h}"
 TTL="${IPNS_TTL:-1h}"
 SEQUENCE="${IPNS_SEQUENCE:-$(date +%s)}"
 EXPORT="${IPNS_EXPORT_DIR:-}"
+# The d-TPP volume packs are published behind the d-TPP product's existing name.
+DEFAULT_FOLD='{"faa_dtpp_volume": "faa_dtpp"}'
+FOLD="${IPNS_FOLD:-$DEFAULT_FOLD}"
 PIN_PREFIX="flightbag-ipns/"
 [ "$#" -gt 0 ] || { echo "usage: ipns-publish.sh <manifest>..." >&2; exit 2; }
 
@@ -66,11 +73,12 @@ for source in "$@"; do
   sources+=("$local_copy")
 done
 
-# One product manifest per authority, entries kept in the order the source lists them.
-jq -s '
-  reduce .[] as $m ({}; reduce ($m.entries[] | .authority) as $a (.;
-    if has($a) then . else .[$a] = {schema_version: 2, disclaimer: $m.disclaimer,
-      ipfs: $m.ipfs, entries: [$m.entries[] | select(.authority == $a)]} end))' \
+# One product manifest per product, entries kept in the order the source lists them.
+jq -s --argjson fold "$FOLD" '
+  def product: $fold[.authority] // .authority;
+  reduce .[] as $m ({}; reduce ($m.entries[] | product) as $p (.;
+    if has($p) then . else .[$p] = {schema_version: 2, disclaimer: $m.disclaimer,
+      ipfs: $m.ipfs, entries: [$m.entries[] | select(product == $p)]} end))' \
   "${sources[@]}" >"$work/products.json"
 
 keys="$(kubo "key/list?l=true" --max-time 60 | jq -c '[.Keys[] | {(.Name): .Id}] | add // {}')"

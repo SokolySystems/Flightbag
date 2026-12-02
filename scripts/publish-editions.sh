@@ -53,6 +53,8 @@ source "$ROOT/scripts/edition-products.sh"
 source "$ROOT/scripts/ipfs-pin.sh"
 # shellcheck source=scripts/chart-sets.sh
 source "$ROOT/scripts/chart-sets.sh"
+# shellcheck source=scripts/dtpp-volumes.sh
+source "$ROOT/scripts/dtpp-volumes.sh"
 
 # --- Reporting -----------------------------------------------------------------------------
 REQUIRED_FAILED=false
@@ -281,6 +283,7 @@ collect_published_manifests() {
     for chart_set in $CHART_SETS; do
       collect_chart_set "$plan" "$chart_set" "$tag" "$dir" "$assets"
     done
+    collect_dtpp_volumes "$plan" "$tag" "$dir" "$assets"
     find "$dir" -name '*.cid.json' -empty -delete
     if has_line "$assets" "$IPFS_PIN_RECORD"; then
       "$GH" release download "$tag" -p "$IPFS_PIN_RECORD" -D "$dir" --clobber >/dev/null
