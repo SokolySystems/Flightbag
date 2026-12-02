@@ -4,13 +4,15 @@
 # so a run that ends early loses at most the pack it was working on:
 #
 #   pending          prints `edition=<date>` (to $GITHUB_OUTPUT too) when the upstream's
-#                    current posting is not yet pinned in full, `edition=` otherwise
+#                    current posting is not yet pinned in full, `edition=` otherwise, and
+#                    `seed=<date>` of that posting either way
 #   build <date>     copies every pack missing from Release `terrain-<date>` out of the upstream
 #                    (`flightbag terrain-build`) and uploads it with its companions and record,
 #                    then the edition marker once every pack of the plan is there
 #   seed <date>      serves each pack the pinning service lacks from a throwaway node until the
 #                    service holds it, uploads the pinned marker once it holds all of them, then
-#                    drops this command's pins of older editions the live manifest no longer lists
+#                    drops this command's pins of older editions the live manifest no longer
+#                    lists; run daily, so a superseded edition goes once the publisher drops it
 #   alarm            fails when the upstream's posting is ALARM_DAYS old and still not listable
 #
 # The plan records the upstream ETag, and every read of a build is checked against it: an
@@ -73,14 +75,15 @@ plan_upstream() {
 }
 
 pending() {
-  local edition=""
-  edition="$(plan_upstream)"
+  local edition="" posting
+  posting="$(plan_upstream)"
+  edition="$posting"
   if has_line "$(assets_of "$edition")" "$TERRAIN_PINNED_MARKER"; then
     log "terrain $edition: complete and pinned"
     edition=""
   fi
-  echo "edition=$edition"
-  [ -z "${GITHUB_OUTPUT:-}" ] || echo "edition=$edition" >>"$GITHUB_OUTPUT"
+  printf 'edition=%s\nseed=%s\n' "$edition" "$posting"
+  [ -z "${GITHUB_OUTPUT:-}" ] || printf 'edition=%s\nseed=%s\n' "$edition" "$posting" >>"$GITHUB_OUTPUT"
 }
 
 # Creates the edition's Release with its plan, or checks that the plan it carries is the one
@@ -231,8 +234,10 @@ seed() {
   done < <(jq -r '.files[] | [.file, .sha256_hex, .ipfs_cid] | @tsv' "$dir/$TERRAIN_EDITION_MARKER")
   log "terrain $date: the pinning service holds $held of $total packs"
   [ "$held" -eq "$total" ] || return 1
-  jq '{schema_version: 1, edition, cids: [.files[].ipfs_cid]}' "$dir/$TERRAIN_EDITION_MARKER" >"$dir/$TERRAIN_PINNED_MARKER"
-  "$GH" release upload "$tag" "$dir/$TERRAIN_PINNED_MARKER" --clobber
+  if ! has_line "$assets" "$TERRAIN_PINNED_MARKER"; then
+    jq '{schema_version: 1, edition, cids: [.files[].ipfs_cid]}' "$dir/$TERRAIN_EDITION_MARKER" >"$dir/$TERRAIN_PINNED_MARKER"
+    "$GH" release upload "$tag" "$dir/$TERRAIN_PINNED_MARKER" --clobber
+  fi
   unpin_superseded "$date" "$dir"
 }
 
@@ -245,6 +250,9 @@ unpin_superseded() {
     warn "terrain: the live manifest is unreadable; no pin is removed"
     return 0
   fi
+  # Packs are copied byte for byte, so an unchanged pack keeps its CID across editions and may
+  # still be held under an older edition's pin.
+  jq -r '.files[].ipfs_cid' "$dir/$TERRAIN_EDITION_MARKER" >>"$dir/keep"
   IPFS_PIN_PREFIX="$SEED_PIN_PREFIX"
   ipfs_unpin_expired "$date" "$dir/keep"
 }

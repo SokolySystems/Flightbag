@@ -47,9 +47,9 @@ source "$root/scripts/testing/publisher-fakes.sh"
 show() { cat "$scratch/run.log" >&2 || true; }
 
 # --- 2. Upstream on disk -------------------------------------------------------------------
-# post <variant> <YYYYMMDD>: a posting whose tiles carry <variant>, last modified on that day.
+# post_planet <variant> <YYYYMMDD>: a posting whose tiles carry <variant>, last modified on that day.
 planet="$scratch/upstream/planet.pmtiles"
-post() {
+post_planet() {
     mkdir -p "$(dirname "$planet")"
     python3 "$root/scripts/testing/terrain_fixture.py" "$planet" "$1"
     touch -t "${2}1200" "$planet"
@@ -68,13 +68,14 @@ run_terrain() {
 }
 rm -rf "$FAKE_GH_ROOT"
 mkdir -p "$FAKE_GH_ROOT"
-post a 20260911
+post_planet a 20260911
 rel="$FAKE_GH_ROOT/terrain-2026-09-11"
 packs=(dem-world.pmtiles dem-z4-8-4.pmtiles dem-z3-2-3.pmtiles)
 
 # --- 3. Pending and the time budget --------------------------------------------------------
 run_terrain pending || { show; fail "pending failed"; }
 grep -qx 'edition=2026-09-11' "$scratch/run.log" || { show; fail "the posting's day must name the edition"; }
+grep -qx 'seed=2026-09-11' "$scratch/run.log" || { show; fail "pending must name the posting to seed"; }
 run_terrain TERRAIN_BUDGET_S=0 build 2026-09-11 || { show; fail "a build out of time must end cleanly"; }
 [ -e "$rel/.prerelease" ] || fail "a terrain Release must be a prerelease"
 for f in terrain-plan.json terrain-attribution.json; do [ -f "$rel/$f" ] || fail "$f must be on the Release"; done
@@ -123,19 +124,33 @@ run_terrain build 2026-09-11 || { show; fail "resuming failed"; }
 
 # --- 6. A posting that changed under an unfinished edition stops the build -----------------
 rm "$rel/terrain.world.json" "$rel/terrain-edition.json"
-post b 20260911
+post_planet b 20260911
 if run_terrain build 2026-09-11; then fail "a build must refuse a changed posting"; fi
 grep -q 'upstream posting changed' "$scratch/run.log" || { show; fail "the refusal must name the changed posting"; }
 [ -e "$rel/terrain.world.json" ] && fail "nothing of the changed posting may be uploaded"
-post a 20260911
+post_planet a 20260911
 run_terrain build 2026-09-11 || { show; fail "the build of the original posting failed"; }
 
 # --- 7. The per-file limit -----------------------------------------------------------------
-post a 20270301
+post_planet a 20270301
 if run_terrain TERRAIN_MAX_PACK_BYTES=200 build 2027-03-01; then fail "a pack over the limit must fail the build"; fi
 compgen -G "$FAKE_GH_ROOT/terrain-2027-03-01/dem-*" >/dev/null && fail "a pack over the limit must not be uploaded"
 rm -rf "$FAKE_GH_ROOT/terrain-2027-03-01"
-post a 20260911
+# A pack that does not hold the tiles the plan counted is not uploaded.
+cat >"$scratch/short-pack.sh" <<'FAKE'
+#!/usr/bin/env bash
+set -euo pipefail
+"$REAL_FLIGHTBAG" "$@"
+if [ "$1" = terrain-build ]; then
+    out="$(sed -n 's/.*--out-dir \([^ ]*\).*/\1/p' <<<"$*")"
+    for r in "$out"/terrain.*.json; do jq '.tiles -= 1' "$r" >"$r.tmp" && mv "$r.tmp" "$r"; done
+fi
+FAKE
+chmod +x "$scratch/short-pack.sh"
+if run_terrain FLIGHTBAG_BIN="$scratch/short-pack.sh" build 2027-03-01; then fail "a pack short of the planned tiles must fail the build"; fi
+compgen -G "$FAKE_GH_ROOT/terrain-2027-03-01/dem-*" >/dev/null && fail "a pack short of the planned tiles must not be uploaded"
+rm -rf "$FAKE_GH_ROOT/terrain-2027-03-01"
+post_planet a 20260911
 
 # --- 8. Seed: the service must hold every pack before the edition is listable ---------------
 provider="$scratch/provider"
@@ -145,16 +160,19 @@ fake_pid=$!
 read -r port <&3 || fail "fake IPFS provider did not start"
 base="http://127.0.0.1:$port"
 psa="$base/psa"
-# Pins of an older terrain edition (one still listed live), and of another command.
+# Pins of an older terrain edition: one still listed live, one superseded, and one of an
+# unchanged pack whose CID this edition shares; and a pin of another command.
 touch "$provider/knobs/psa-remote-node"
-for name in flightbag-terrain-2025-01-01/dem-world.pmtiles flightbag-terrain-2025-01-01/dem-z3-2-3.pmtiles flightbag-airac-2025-01-01; do
-    id="$(jq -cn --arg n "$name" '{cid: "bafy-\($n)", name: $n, origins: ["/ip4/192.0.2.1/tcp/4001"]}' \
+shared_cid="$(jq -r '.ipfs_cid' "$rel/terrain.z4-8-4.json")"
+for pin in flightbag-terrain-2025-01-01/dem-world.pmtiles=bafy-old-world flightbag-terrain-2025-01-01/dem-z3-2-3.pmtiles=bafy-old-listed \
+    "flightbag-terrain-2025-01-01/dem-z4-8-4.pmtiles=$shared_cid" flightbag-airac-2025-01-01=bafy-airac; do
+    id="$(jq -cn --arg n "${pin%%=*}" --arg c "${pin#*=}" '{cid: $c, name: $n, origins: ["/ip4/192.0.2.1/tcp/4001"]}' \
         | curl -fsS -X POST -H "Authorization: Bearer test-token" --data-binary @- "$psa/pins" | jq -r '.requestid')"
     curl -fsS -H "Authorization: Bearer test-token" "$psa/pins/$id" >/dev/null
 done
 rm "$provider/knobs/psa-remote-node"
 mkdir -p "$scratch/live"
-jq -n '{entries: [{ipfs_cid: "bafy-flightbag-terrain-2025-01-01/dem-z3-2-3.pmtiles"}]}' >"$scratch/live/manifest.json"
+jq -n '{entries: [{ipfs_cid: "bafy-old-listed"}]}' >"$scratch/live/manifest.json"
 seed_env=(IPFS_KUBO_RPC_URL="$base" IPFS_PIN_SERVICE_URL="$psa" IPFS_PIN_SERVICE_TOKEN=test-token IPFS_PIN_POLL_S=0
     LIVE_MANIFEST_URL="file://$scratch/live/manifest.json")
 touch "$provider/knobs/psa-stuck"
@@ -166,10 +184,12 @@ run_terrain "${seed_env[@]}" LIVE_MANIFEST_URL="file://$scratch/live/missing.jso
     || { show; cat "$provider/log" >&2; fail "seeding failed"; }
 grep -q 'psa unpin' "$provider/log" && fail "no pin may go while the live manifest is unreadable"
 run_terrain "${seed_env[@]}" seed 2026-09-11 || { show; cat "$provider/log" >&2; fail "seeding failed"; }
-for f in "${packs[@]}"; do
+for f in dem-world.pmtiles dem-z3-2-3.pmtiles; do
     grep -q "psa \(pin\|replace\) .*flightbag-terrain-2026-09-11/$f " "$provider/log" \
         || { cat "$provider/log" >&2; fail "$f must be pinned under this command's name"; }
 done
+grep -q "flightbag-terrain-2026-09-11/dem-z4-8-4.pmtiles" "$provider/log" \
+    && { cat "$provider/log" >&2; fail "a pack the service already holds must not be pinned again"; }
 grep -q 'psa replace' "$provider/log" || { cat "$provider/log" >&2; fail "a request left by an earlier run must be replaced, not waited on"; }
 expect_json "$rel/terrain-pinned.json" '(.cids | length) == 3' "the pinned marker names every pack"
 [ "$(grep -c 'psa unpin' "$provider/log")" = 1 ] || { cat "$provider/log" >&2; fail "exactly one superseded pin must go"; }
@@ -178,6 +198,7 @@ grep -q 'psa unpin flightbag-terrain-2025-01-01/dem-world.pmtiles ' "$provider/l
 : >"$provider/log"
 run_terrain "${seed_env[@]}" seed 2026-09-11 || { show; fail "a repeated seed failed"; }
 grep -q 'psa pin\|psa replace\|POST /api/v0/add' "$provider/log" && { cat "$provider/log" >&2; fail "a held pack must not be served again"; }
+grep -q '^upload' "$FAKE_LOG" && { cat "$FAKE_LOG" >&2; fail "a seed of a pinned edition must not upload again"; }
 
 # --- 9. The edition publisher lists exactly the newest complete, pinned edition -------------
 collect() {
@@ -227,5 +248,27 @@ mv "$scratch/pinned.held" "$rel/terrain-pinned.json"
 run_terrain NOW_UTC=2026-12-01T00:00:00Z alarm || { show; fail "the alarm must stay quiet once the edition is pinned"; }
 run_terrain pending || { show; fail "pending failed"; }
 grep -qx 'edition=' "$scratch/run.log" || { show; fail "a pinned edition is not pending"; }
+grep -qx 'seed=2026-09-11' "$scratch/run.log" || { show; fail "a pinned edition is still seeded, for retention"; }
+grep -q "needs.build.result != 'failure'" "$workflow" || fail "the seed must also run when nothing is pending"
+
+# --- 11. A full publisher run lists the edition, and IPNS signing is unaffected --------------
+held="$scratch/terrain-release"
+rm -rf "$held"
+cp -R "$rel" "$held"
+reset_world
+cp -R "$held" "$rel"
+run_publisher "2026-11-01T00:00:00Z" || { show; fail "the edition publisher failed with terrain listed"; }
+manifest="$scratch/work/manifest.json"
+expect_json "$manifest" '[.entries[] | select(.authority | startswith("world_terrain_dem")) | .file] | sort
+    == ["dem-world.pmtiles", "dem-z3-2-3.pmtiles", "dem-z4-8-4.pmtiles"]' "the publisher lists every pack"
+expect_json "$manifest" '[.entries[] | select(.authority == "faa_nasr")] | length > 0' "aeronautical editions stay listed"
+expect_json "$scratch/work/cycles.json" '.editions.world_terrain_dem.current | .site_path == null
+    and (.release_url | endswith("/terrain-2026-09-11/dem-world.pmtiles")) and .effective_from_utc == "2026-09-11T00:00:00Z"' \
+    "the index carries the terrain edition with its Release URL and off the static site"
+if compgen -G "$site/cycles/*/dem-*" >/dev/null; then fail "no terrain pack may be staged on the site"; fi
+curl -fsS -X POST "$base/api/v0/key/gen?arg=flightbag-faa_nasr" >/dev/null
+env IPFS_KUBO_RPC_URL="$base" IPNS_STATE_DIR="$scratch/ipns-state" "$root/scripts/ipns-publish.sh" "$manifest" \
+    >"$scratch/names.json" 2>"$scratch/run.log" || { show; fail "IPNS publishing must not fail on terrain without a key"; }
+expect_json "$scratch/names.json" 'keys == ["faa_nasr"]' "products with a key are still signed while terrain has none"
 
 echo "terrain checks passed"
