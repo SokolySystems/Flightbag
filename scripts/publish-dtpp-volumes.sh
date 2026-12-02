@@ -4,12 +4,12 @@
 #
 #   pending        lists the current and upcoming edition dates whose Release lacks the volume
 #                  marker and whose metafile and first bulk archive are posted, as
-#                  `editions=...` in $GITHUB_OUTPUT (and on stdout)
+#                  `editions=...` (to build) and `seed=...` (to seed) in $GITHUB_OUTPUT and on stdout
 #   build <date>   downloads the metafile and the bulk archives, packs every volume
 #                  (`flightbag build-dtpp-volumes`), checks the volume list against the newest
 #                  earlier published edition and uploads the packs to `airac-<date>`, marker last
-#   seed <date>    serves the packs on the Release from a throwaway node until the pinning
-#                  service holds them, then drops this command's pins of expired editions there
+#   seed <date>    pushes each pack on the Release to the pinning service as a CAR and pins it
+#                  there, then drops this command's pins of expired editions
 #   alarm          fails when an edition is effective within ALARM_DAYS and its Release does
 #                  not list the volumes
 #
@@ -28,7 +28,9 @@
 #   DRY_RUN                build: true packs and checks, compares the packs with any published
 #                          for the same date, and uploads nothing
 #   ALARM_DAYS             alarm: days before the effective time an edition must be listed (default 7)
-#   IPFS_*                 seed: as for `scripts/ipfs-pin.sh`
+#   SEED_ONLY              pending: true seeds the listed DTPP_DATE edition and builds nothing
+#   SEED_FILE              seed: this pack only (e.g. dtpp-pc-1.bin), to try the service on one
+#   IPFS_*                 seed: as for `scripts/ipfs-pin.sh` and `scripts/ipfs-car.sh`
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -36,6 +38,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/scripts/dtpp-volumes.sh"
 # shellcheck source=scripts/ipfs-pin.sh
 source "$ROOT/scripts/ipfs-pin.sh"
+# shellcheck source=scripts/ipfs-car.sh
+source "$ROOT/scripts/ipfs-car.sh"
 
 BIN="${FLIGHTBAG_BIN:-$ROOT/target/release/flightbag}"
 GH="${GH_BIN:-gh}"
@@ -74,6 +78,12 @@ edition_posted() {
 
 pending() {
   local plan date airac editions=()
+  if [ "${SEED_ONLY:-false}" = "true" ]; then
+    : "${DTPP_DATE:?SEED_ONLY needs DTPP_DATE}"
+    listed "$DTPP_DATE" || die "d-TPP volumes $DTPP_DATE are not listed on airac-$DTPP_DATE; there is nothing to seed"
+    printf 'editions=\nseed=%s\n' "$DTPP_DATE" | tee -a "${GITHUB_OUTPUT:-/dev/null}"
+    return 0
+  fi
   plan="$(plan_at "${NOW_UTC:-}")"
   while IFS=$'\t' read -r date airac; do
     if [ -n "${DTPP_DATE:-}" ]; then
@@ -95,7 +105,7 @@ pending() {
   if [ -n "${DTPP_DATE:-}" ] && [ "${#editions[@]}" -eq 0 ]; then
     die "$DTPP_DATE is neither the current nor the upcoming edition with a posted metafile and archives"
   fi
-  echo "editions=${editions[*]:-}" | tee -a "${GITHUB_OUTPUT:-/dev/null}"
+  printf 'editions=%s\nseed=%s\n' "${editions[*]:-}" "${editions[*]:-}" | tee -a "${GITHUB_OUTPUT:-/dev/null}"
 }
 
 # Downloads the metafile and every bulk archive into `dir`, recording each in `provenance`.
@@ -253,29 +263,48 @@ build() {
   rm -rf "$dir"
 }
 
-# Names of the pins `seed` requests: its own, so its retention never touches pins made by the
-# edition publisher, the chart-set workflow or `ipns-pin-service.sh`.
+# Prefix of the pins this command requested by name, which its retention removes once expired;
+# it never touches pins made by the edition publisher, the chart-set workflow or
+# `ipns-pin-service.sh`. Pins made by a CAR import carry a name Filebase chooses (logged by
+# `ipfs_car_await_pinned`) and are not removed here.
 SEED_PIN_PREFIX="flightbag-airac-dtpp-volumes-"
 
-# The pinning service fetches by CID from a peer. Nothing else holds the packs built here, so
-# this run's node serves them until the service has them all; a pin still queued when the node
-# stops would never complete, so anything short of `pinned` fails the command.
+# Each pack is pushed to the pinning service as a CAR and pinned on its own, so a failure costs
+# one volume and a rerun skips every pack the service already holds. A pack the Release does not
+# match is refused: the service must hold exactly the bytes the manifest lists.
 seed() {
-  local date="$1" dir directory plan current
+  local date="$1" dir plan current file record cid failed=0 outcome
   : "${IPFS_PIN_SERVICE_URL:?seed needs IPFS_PIN_SERVICE_URL}" "${IPFS_PIN_SERVICE_TOKEN:?seed needs IPFS_PIN_SERVICE_TOKEN}"
+  IPFS_PIN_SERVICE_URL="${IPFS_PIN_SERVICE_URL%/}"
   if ! listed "$date"; then
     log "d-TPP volumes $date: not on airac-$date, nothing to seed"
     return 0
   fi
   dir="$(mkdir -p "$WORK/seed" && cd "$WORK/seed" && pwd)/$date"
   rm -rf "$dir"
-  "$GH" release download "airac-$date" -p 'dtpp-*' -p 'dtpp_volume.*.json' -D "$dir"
-  directory="$("$BIN" ipfs-dir --cycle-dir "$dir" | jq -er '.directory_cid')"
-  IPFS_PIN_PREFIX="$SEED_PIN_PREFIX" FLIGHTBAG_BIN="$BIN" "$ROOT/scripts/ipfs-pin.sh" "$dir"
+  mkdir -p "$dir"
+  "$GH" release download "airac-$date" -p "$DTPP_VOLUME_MARKER" -D "$dir"
+  if [ -n "${SEED_FILE:-}" ] && ! jq -e --arg f "$SEED_FILE" 'any(.files[]; .file == $f)' "$dir/$DTPP_VOLUME_MARKER" >/dev/null; then
+    die "d-TPP volumes $date: $SEED_FILE is not a pack of this edition"
+  fi
+  while IFS= read -r file; do
+    "$GH" release download "airac-$date" -p "$file" -p "$file.cid.json" -D "$dir"
+    record="$dir/$file.cid.json"
+    cid="$(jq -er '.cid' "$record")"
+    if [ "$(sha256_of "$dir/$file")" != "$(jq -r '.sha256_hex' "$record")" ]; then
+      echo "::error::d-TPP volumes $date: $file does not match $file.cid.json" >&2
+      failed=$((failed + 1))
+    else
+      outcome=0
+      ipfs_car_push "$dir/$file" "$cid" || outcome=$?
+      [ "$outcome" -ne 3 ] || die "d-TPP volumes $date: the pinning service refused the token; nothing more is sent"
+      [ "$outcome" -eq 0 ] || failed=$((failed + 1))
+    fi
+    rm -f "$dir/$file"
+  done < <(jq -r --arg only "${SEED_FILE:-}" '.files[].file | select($only == "" or . == $only)' "$dir/$DTPP_VOLUME_MARKER")
   rm -rf "$dir"
-  IPFS_PIN_SERVICE_URL="${IPFS_PIN_SERVICE_URL%/}"
-  psa_holds "$directory" || die "d-TPP volumes $date: the pinning service does not hold $directory"
-  log "d-TPP volumes $date: the pinning service holds $directory"
+  [ "$failed" -eq 0 ] || die "d-TPP volumes $date: the pinning service does not hold $failed pack(s); a rerun sends only those"
+  log "d-TPP volumes $date: the pinning service holds every pack${SEED_FILE:+ asked for ($SEED_FILE)}"
 
   # A pin is dropped only once its edition has expired: its date is before the current edition's.
   plan="$(plan_at "${NOW_UTC:-}")"

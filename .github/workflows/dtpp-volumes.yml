@@ -1,6 +1,6 @@
 # Publishes the complete FAA d-TPP edition, one pack per FAA volume, as soon as the FAA posts it:
 # packs the plates from the FAA's bulk archives, uploads the packs to the edition's
-# `airac-<date>` Release (marker last), has a throwaway node serve them to Filebase, and starts
+# `airac-<date>` Release (marker last), pushes each pack to Filebase as a CAR, and starts
 # the edition publisher so the rolling manifest lists them. Every step is
 # `scripts/publish-dtpp-volumes.sh`, idempotent, and a run that finds every edition listed or
 # unposted ends after the plan job.
@@ -28,6 +28,16 @@ on:
         required: false
         type: boolean
         default: false
+      seed_only:
+        description: "Only push the listed edition `date` to Filebase; build nothing"
+        required: false
+        type: boolean
+        default: false
+      seed_file:
+        description: "With seed_only: push this one pack (e.g. dtpp-pc-1.bin) instead of all"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -45,6 +55,7 @@ jobs:
     timeout-minutes: 30
     outputs:
       editions: ${{ steps.pending.outputs.editions }}
+      seed: ${{ steps.pending.outputs.seed }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -57,6 +68,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DTPP_DATE: ${{ inputs.date }}
           DRY_RUN: ${{ inputs.dry_run == true && 'true' || 'false' }}
+          SEED_ONLY: ${{ inputs.seed_only == true && 'true' || 'false' }}
         run: ./scripts/publish-dtpp-volumes.sh pending
       - uses: actions/upload-artifact@v4
         with:
@@ -101,12 +113,13 @@ jobs:
           done
           [ "$failed" -eq 0 ]
 
-  # Filebase fetches by CID from a peer, and only this workflow ever held the packs it built.
+  # Filebase cannot fetch from a runner, which accepts no inbound connection, so the packs are
+  # pushed to it. Only listed editions are seeded, so a failed build leaves nothing to push.
   # The `ipns-publish` environment holds the Filebase token and admits `main` alone.
   seed:
-    name: Serve the packs to Filebase
+    name: Push the packs to Filebase
     needs: [plan, build]
-    if: ${{ !cancelled() && needs.build.result != 'skipped' && inputs.dry_run != true }}
+    if: ${{ !cancelled() && needs.plan.outputs.seed != '' && inputs.dry_run != true }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
     environment: ipns-publish
@@ -123,12 +136,13 @@ jobs:
       - name: Seed the pinning service
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          EDITIONS: ${{ needs.plan.outputs.editions }}
+          EDITIONS: ${{ needs.plan.outputs.seed }}
           IPFS_PIN_SERVICE_URL: https://api.filebase.io/v1/ipfs
+          IPFS_RPC_IMPORT_URL: https://rpc.filebase.io
+          SEED_FILE: ${{ inputs.seed_only == true && inputs.seed_file || '' }}
           IPFS_PIN_SERVICE_TOKEN: ${{ secrets.FILEBASE_API_TOKEN }}
-          # An edition is about 4 GB; the service fetches it from this runner through NAT.
-          IPFS_PIN_TIMEOUT_S: "5400"
-          IPFS_RUN_BUDGET_S: "7200"
+          # Per pack: one upload of at most a few hundred MB, then the pin of blocks Filebase holds.
+          IPFS_PIN_TIMEOUT_S: "900"
         run: |
           chmod +x "$RUNNER_TEMP/bin/flightbag"
           export FLIGHTBAG_BIN="$RUNNER_TEMP/bin/flightbag" WORK_DIR="$RUNNER_TEMP/work"
