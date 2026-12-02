@@ -43,9 +43,16 @@ fn lists_each_volume_as_a_release_only_entry_with_title_and_states() {
         ("se-3", "Southeast 3", &["FL", "PR", "VI"][..], 'c'),
         ("ne-1", "Northeast 1", &["CT", "MA"][..], 'a'),
     ] {
+        let mut manifest = volume(slug, title, states, sha);
+        if slug == "se-3" {
+            // Built with airport positions; NE-1 stands for an edition built without.
+            manifest["dtpp_binary"]["bounds"] = serde_json::json!([-87.6, 17.5, -64.6, 31.1]);
+            manifest["dtpp_binary"]["coverage"] =
+                serde_json::json!([[-87.6, 24.3, -79.8, 31.1], [-67.4, 17.8, -65.2, 18.7]]);
+        }
         fs::write(
             cycle_dir.join(format!("dtpp_volume.{slug}.json")),
-            serde_json::to_vec_pretty(&volume(slug, title, states, sha)).unwrap(),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
         )
         .unwrap();
     }
@@ -73,6 +80,18 @@ fn lists_each_volume_as_a_release_only_entry_with_title_and_states() {
     let json: serde_json::Value = serde_json::from_slice(&fs::read(&out).unwrap()).unwrap();
     assert_eq!(json["entries"][1]["title"], "Southeast 3");
     assert_eq!(json["entries"][1]["storage"], "release_only");
+    assert_eq!(
+        json["entries"][1]["bounds"],
+        serde_json::json!([-87.6, 17.5, -64.6, 31.1])
+    );
+    assert_eq!(
+        json["entries"][1]["coverage"],
+        serde_json::json!([[-87.6, 24.3, -79.8, 31.1], [-67.4, 17.8, -65.2, 18.7]])
+    );
+    assert!(
+        json["entries"][0].get("coverage").is_none(),
+        "a volume without coverage lists bounds alone"
+    );
     drop(fs::remove_dir_all(&root));
 }
 
@@ -96,6 +115,8 @@ fn entries_of_other_authorities_carry_no_title_or_states_keys() {
     let json: serde_json::Value = serde_json::from_slice(&fs::read(&out).unwrap()).unwrap();
     let entry = json["entries"][0].as_object().unwrap();
     assert_eq!(entry["authority"], "faa_dtpp");
-    assert!(!entry.contains_key("title") && !entry.contains_key("states"));
+    for key in ["title", "states", "coverage"] {
+        assert!(!entry.contains_key(key), "{key}");
+    }
     drop(fs::remove_dir_all(&root));
 }

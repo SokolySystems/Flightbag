@@ -137,6 +137,10 @@ pub struct RollingEntry {
     pub max_zoom: u8,
     /// Geographic bounds `[min_lon, min_lat, max_lon, max_lat]`.
     pub bounds: [f64; 4],
+    /// Finer `[west, south, east, north]` boxes inside `bounds` where the artifact has data,
+    /// none crossing the antimeridian; empty when only `bounds` is known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coverage: Vec<[f64; 4]>,
     /// Human label of an artifact that is one of several of its authority in a cycle
     /// (`"Northeast 2"` for a d-TPP volume).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -418,6 +422,7 @@ pub fn build_rolling_manifest(
                 min_zoom: nasr.airspace_pmtiles.min_zoom,
                 max_zoom: nasr.airspace_pmtiles.max_zoom,
                 bounds: nasr.airspace_pmtiles.bounds,
+                coverage: Vec::new(),
                 storage: ArtifactStorage::Release,
                 ipfs_cid: None,
                 mirror_urls: Vec::new(),
@@ -452,6 +457,7 @@ pub fn build_rolling_manifest(
                 min_zoom: 0,
                 max_zoom: 16,
                 bounds: cifp.cifp_binary.bounds,
+                coverage: Vec::new(),
                 storage: ArtifactStorage::Release,
                 ipfs_cid: None,
                 mirror_urls: Vec::new(),
@@ -489,6 +495,7 @@ pub fn build_rolling_manifest(
                 min_zoom: 0,
                 max_zoom: 16,
                 bounds: wpt.waypoints_binary.bounds,
+                coverage: Vec::new(),
                 storage: ArtifactStorage::Release,
                 ipfs_cid: None,
                 mirror_urls: Vec::new(),
@@ -523,6 +530,7 @@ pub fn build_rolling_manifest(
                 min_zoom: 0,
                 max_zoom: 16,
                 bounds: dtpp.dtpp_binary.bounds,
+                coverage: Vec::new(),
                 storage: ArtifactStorage::Release,
                 ipfs_cid: None,
                 mirror_urls: Vec::new(),
@@ -585,6 +593,7 @@ pub fn build_rolling_manifest(
                 min_zoom: chart.chart_pmtiles.min_zoom,
                 max_zoom: chart.chart_pmtiles.max_zoom,
                 bounds: chart.chart_pmtiles.bounds,
+                coverage: Vec::new(),
                 storage: chart.storage.unwrap_or_default(),
                 ipfs_cid: None,
                 mirror_urls: Vec::new(),

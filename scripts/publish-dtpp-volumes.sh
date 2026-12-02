@@ -21,6 +21,7 @@
 #   NOW_UTC                instant override YYYY-MM-DDTHH:MM:SSZ (default wall clock)
 #   WORK_DIR               scratch directory                   (default dist)
 #   AERONAV_URL            upstream host                       (default https://aeronav.faa.gov)
+#   NFDC_URL               NASR host, for coverage boxes       (default https://nfdc.faa.gov)
 #   DTPP_DATE              pending: this edition only; one its Release lists only with DRY_RUN
 #   DTPP_MAX_PACK_BYTES    build: largest pack before a volume is split (CLI default otherwise)
 #   DTPP_BUILD_FLAGS       build: further `build-dtpp-volumes` flags, split on whitespace
@@ -239,6 +240,13 @@ build() {
   mkdir -p "$dir/upstream" "$out"
   download_upstream "$date" "$airac" "$dir/upstream" "$dir/provenance.json"
   for path in "$dir"/upstream/DDTPP?.zip; do zips+=(--zip "$path"); done
+  # Coverage only describes the packs: without the NASR archive they are built the same and
+  # advertise the national bounds, so an outage there must not hold the edition back.
+  if curl -fsSL --retry 3 --max-time 1800 -o "$dir/upstream/nasr.zip" "$(nasr_zip_url "$date")"; then
+    flags+=(--nasr-zip "$dir/upstream/nasr.zip")
+  else
+    warn "d-TPP volumes $date: no NASR archive at $(nasr_zip_url "$date"); volume manifests get no coverage"
+  fi
   [ -z "${DTPP_MAX_PACK_BYTES:-}" ] || flags+=(--max-pack-bytes "$DTPP_MAX_PACK_BYTES")
   # shellcheck disable=SC2206 # flags are split on whitespace by design
   [ -z "${DTPP_BUILD_FLAGS:-}" ] || flags+=($DTPP_BUILD_FLAGS)

@@ -190,6 +190,7 @@ impl PublishedTerrainPack {
             min_zoom: self.min_zoom,
             max_zoom: self.max_zoom,
             bounds: self.bounds,
+            coverage: Vec::new(),
             title: Some(self.title),
             states: Vec::new(),
             terrain: Some(self.encoding),

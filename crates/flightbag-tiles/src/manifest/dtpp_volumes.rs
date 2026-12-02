@@ -63,6 +63,7 @@ pub(super) fn read_dtpp_volume_entries(
             min_zoom: 0,
             max_zoom: 16,
             bounds: volume.dtpp_binary.bounds,
+            coverage: volume.dtpp_binary.coverage,
             title: Some(volume.title),
             states: volume.states,
             terrain: None,

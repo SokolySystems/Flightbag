@@ -112,6 +112,15 @@ fn cycle_2612() -> ResolvedCycle {
 }
 
 fn build(fx: &Fixture, out: &str, max_pack_bytes: u64) -> Vec<PublishedDtppVolumeManifest> {
+    build_placed(fx, out, max_pack_bytes, None)
+}
+
+fn build_placed(
+    fx: &Fixture,
+    out: &str,
+    max_pack_bytes: u64,
+    airports: Option<&AirportPositions>,
+) -> Vec<PublishedDtppVolumeManifest> {
     let cycle = cycle_2612();
     let upstream = fingerprint_local_dtpp_metafile(&cycle, &fx.xml).unwrap();
     let volumes = parse_dtpp_volumes(&fx.xml, "2612").unwrap();
@@ -122,6 +131,7 @@ fn build(fx: &Fixture, out: &str, max_pack_bytes: u64) -> Vec<PublishedDtppVolum
         upstream: &upstream,
         out_dir: &out_dir,
         max_pack_bytes,
+        airports,
     };
     write_dtpp_volume_packs(volumes, &mut source, &edition).unwrap()
 }
@@ -440,4 +450,47 @@ fn entity_references_and_prefixed_names_parse_as_before() {
     assert!(names.contains(&"PHLBO FOUR & <ALT>"), "{names:?}");
     let austin = volumes.iter().find(|v| v.id == "SC-5").unwrap();
     assert_eq!(austin.records[0].record.airport_ident, "KAUS");
+}
+
+#[test]
+fn airport_positions_change_the_manifests_and_never_the_packs() {
+    let fx = fixture("coverage");
+    let national = build(&fx, "national", DEFAULT_MAX_VOLUME_PACK_BYTES);
+    // LGA is left out: its state then has no box, and the rest still do.
+    let positions = AirportPositions::from_entries([
+        ("KEWR", 40.6925, -74.168_667, "NJ"),
+        ("KAUS", 30.194_528, -97.669_889, "TX"),
+    ]);
+    let max = DEFAULT_MAX_VOLUME_PACK_BYTES;
+    let placed = build_placed(&fx, "placed", max, Some(&positions));
+    assert_eq!(national.len(), placed.len());
+    for (a, b) in national.iter().zip(&placed) {
+        let file = &a.dtpp_binary.file;
+        for name in [file.clone(), format!("{file}.sha256")] {
+            assert_eq!(
+                fs::read(fx.dir.join("national").join(&name)).unwrap(),
+                fs::read(fx.dir.join("placed").join(&name)).unwrap(),
+                "{name} must not depend on airport positions"
+            );
+        }
+        assert_eq!(a.dtpp_binary.bounds, DEFAULT_DTPP_BOUNDS);
+        assert!(a.dtpp_binary.coverage.is_empty());
+        let mut same = b.clone();
+        same.dtpp_binary.bounds = a.dtpp_binary.bounds;
+        same.dtpp_binary.coverage.clear();
+        assert_eq!(&same, a, "only bounds and coverage may differ");
+    }
+    let nj = [-74.369, 40.492, -73.968, 40.893];
+    assert_eq!(
+        (
+            placed[0].dtpp_binary.coverage.as_slice(),
+            placed[0].dtpp_binary.bounds
+        ),
+        (&[nj][..], nj)
+    );
+    let tx = [-97.87, 29.994, -97.469, 30.395];
+    assert_eq!(placed[1].dtpp_binary.coverage, [tx]);
+    let text = fs::read_to_string(fx.dir.join("national/dtpp_volume.ne-2.json")).unwrap();
+    assert!(!text.contains("coverage"), "no positions, no coverage key");
+    drop(fs::remove_dir_all(&fx.dir));
 }
