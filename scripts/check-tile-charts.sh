@@ -156,6 +156,19 @@ run_tiles "$now" build ifr_high/2026-10-29 || { show; fail "rebuilding ifr_high 
 for name in ifr_high.pmtiles.sha256 ifr_high.pmtiles.cid.json; do cp "$rel/$name" "$FAKE_GH_ROOT/airac-2026-12-24/"; done
 jq '.effective_date = "2026-12-24" | .effective_from_utc = "2026-12-24T09:01:00Z" | .effective_until_utc = "2027-02-18T09:01:00Z" | .expires_date = "2027-02-18"' \
     "$rel/chart_faa_ifr_high.json" >"$FAKE_GH_ROOT/airac-2026-12-24/chart_faa_ifr_high.json"
+# An IPFS-only artifact has no other source: it is listed only once its seed recorded the
+# pinning service holding exactly its CID.
+for pinned in none '{"schema_version": 1, "cids": ["bafy-other"]}'; do
+    [ "$pinned" = none ] || printf '%s' "$pinned" >"$rel/ifr_high.pmtiles.pinned.json"
+    run_publisher "2026-11-24T04:00:00Z" || { cat "$scratch/run.log" >&2; fail "publisher run exited non-zero"; }
+    expect_json "$site/manifest.json" '[.entries[] | select(.authority == "faa_ifr_high")] == []' \
+        "an IPFS-only edition must not be listed before its CID is recorded as pinned ($pinned)"
+    grep -q 'ifr_high 2026-10-29: the pinning service is not recorded as holding ifr_high.pmtiles' "$scratch/run.log" \
+        || { cat "$scratch/run.log" >&2; fail "the publisher must say why it held the edition back"; }
+done
+jq -n --arg c "$(jq -r '.cid' "$rel/ifr_high.pmtiles.cid.json")" '{schema_version: 1, cids: ["bafy-earlier", $c]}' \
+    >"$rel/ifr_high.pmtiles.pinned.json"
+cp "$rel/ifr_high.pmtiles.pinned.json" "$FAKE_GH_ROOT/airac-2026-12-24/"
 run_publisher "2026-11-24T04:00:00Z" || { cat "$scratch/run.log" >&2; fail "publisher run exited non-zero"; }
 expect_json "$site/manifest.json" '[.entries[] | select(.authority == "faa_ifr_high") | .effective_date] == ["2026-10-29"]' \
     "only the tile-service edition in force may be listed"
