@@ -51,14 +51,37 @@ product_storage() {
 }
 
 # Who builds an edition.
-#   auto    the publisher, as soon as the authority posts it.
-#   manual  an operator: the chart tile service serves only the edition in force, so a chart
-#           edition cannot be built ahead of its effective time by a scheduled run. Such an
-#           edition is listed once its manifest and companions are on the cycle's Release.
+#   auto          the publisher, as soon as the authority posts it.
+#   tile-service  `publish-tile-charts.sh`, from the chart tile service, which serves only the
+#                 edition in force: an edition is built once the service says it carries it, so
+#                 there is never an upcoming one, and the publisher lists only the current one.
+#   manual        an operator. Such an edition is listed once its manifest and companions are on
+#                 the cycle's Release.
 product_build() {
   case "$1" in
     nasr | waypoints | cifp | dtpp) echo "auto" ;;
-    vfr_sectional | vfr_terminal | ifr_low | ifr_high) echo "manual" ;;
+    vfr_terminal | ifr_low | ifr_high) echo "tile-service" ;;
+    vfr_sectional) echo "manual" ;;
+    *) return 1 ;;
+  esac
+}
+
+# `flightbag build-charts --series` of a tile-service product, and the ArcGIS item whose
+# summary names the edition the service carries ("Updated with the latest charts on <date>").
+# The MapServer's own `documentInfo.subject` is not updated with the tiles, so it is not used.
+product_chart_series() {
+  case "$1" in
+    vfr_terminal) echo "vfr-terminal" ;;
+    ifr_low) echo "ifr-low" ;;
+    ifr_high) echo "ifr-high" ;;
+    *) return 1 ;;
+  esac
+}
+product_tile_item() {
+  case "$1" in
+    vfr_terminal) echo "ba711890a6f24720bf63a77c5aeb1e64" ;;
+    ifr_low) echo "97ab03c55bb442b897daeba53a5cc85d" ;;
+    ifr_high) echo "0cb4491ce486481e9d81de2234b13332" ;;
     *) return 1 ;;
   esac
 }

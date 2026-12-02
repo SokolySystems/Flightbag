@@ -234,7 +234,7 @@ backfill_cid_record() {
 # derives the rolling manifest and the index from them, so the result reflects what is
 # actually published rather than what this run happened to build.
 collect_published_manifests() {
-  local plan="$1" tag date assets product dir floor manifest record artifact chart_set
+  local plan="$1" tag date assets product dir floor manifest record artifact chart_set in_force
   mkdir -p "$WORK/cycles"
   find "$WORK/cycles" -mindepth 1 -delete
   floor="$(jq -r '[.[] | objects | .current.effective_date] | min' <<<"$plan")"
@@ -254,7 +254,11 @@ collect_published_manifests() {
       if has_line "$assets" "$record"; then
         "$GH" release download "$tag" -p "$record" -D "$dir" --clobber >/dev/null
       fi
-      [[ "$date" < "$(jq -r --arg g "$(product_cycle_grid "$product")" '.[$g].current.effective_date' <<<"$plan")" ]] && continue
+      in_force="$(jq -r --arg g "$(product_cycle_grid "$product")" '.[$g].current.effective_date' <<<"$plan")"
+      [[ "$date" < "$in_force" ]] && continue
+      # Listing a tile-service product hands its IPNS name over from the operator's manifest,
+      # so it is listed only with the edition in force.
+      [ "$(product_build "$product")" != "tile-service" ] || [ "$date" = "$in_force" ] || continue
       has_line "$assets" "$manifest" || continue
       if [ "$(product_storage "$product")" = "release" ]; then
         has_line "$assets" "$(product_marker "$product")" || continue

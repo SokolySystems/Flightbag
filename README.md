@@ -125,11 +125,14 @@ next run tries again. A gateway is listed only for a directory it served correct
 `Access-Control-Allow-Origin`, exact `Content-Range`, first and last bytes of every artifact).
 
 Raster chart archives (`vfr_sectional.pmtiles`, `vfr_terminal.pmtiles`, `ifr_low.pmtiles`,
-`ifr_high.pmtiles`) are stored on IPFS only: their Release carries the chart manifest, the
-`.sha256` and the `.cid.json`, and `cycles.json` lists them with an `ipfs_url` and neither a
-Release URL nor a site path. The workflow does not build them, because FAA's tile service
-serves only the edition in force, so a chart edition cannot be pre-staged from it. An operator
-builds and pins one, after which the scheduled runs list it:
+`ifr_high.pmtiles`) are listed by CID: their Release carries the chart manifest, the `.sha256`
+and the `.cid.json`, and `cycles.json` lists them with an `ipfs_url` and neither a Release URL
+nor a site path. FAA's tile service serves only the edition in force, so none of them is ever
+pre-staged. The tile-chart workflow (`.github/workflows/tile-charts.yml`,
+`scripts/publish-tile-charts.sh`) builds TAC and IFR Enroute Low and High once the service's
+ArcGIS item names the edition in force, puts the archive on the Release beside its records, and
+serves it to Filebase; it goes red three days after a cutover whose edition is still missing.
+The raster Sectional is built and pinned by an operator, after which the scheduled runs list it:
 
 ```bash
 cargo run --release -p flightbag-cli -- build-charts --out-dir dist/cycles/2026-10-29
