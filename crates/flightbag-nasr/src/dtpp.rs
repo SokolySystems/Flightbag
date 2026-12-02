@@ -225,7 +225,7 @@ pub fn fingerprint_local_dtpp_metafile(
             url: xml_path.display().to_string(),
         });
     }
-    let sha256_hex = format!("{:x}", Sha256::digest(&bytes));
+    let sha256_hex = flightbag_core::lower_hex(&Sha256::digest(&bytes));
     let filename = xml_path
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
@@ -272,7 +272,7 @@ pub fn fetch_dtpp_metafile(
             path: dest.clone(),
             source,
         })?;
-        let actual = format!("{:x}", Sha256::digest(&bytes));
+        let actual = flightbag_core::lower_hex(&Sha256::digest(&bytes));
         if actual != recorded {
             return Err(FetchError::ChecksumMismatch {
                 path: dest,
@@ -316,7 +316,7 @@ pub fn fetch_dtpp_metafile(
     if body.is_empty() {
         return Err(FetchError::EmptyBody { url });
     }
-    let sha256_hex = format!("{:x}", Sha256::digest(&body));
+    let sha256_hex = flightbag_core::lower_hex(&Sha256::digest(&body));
     let part = dest.with_file_name(format!("{filename}.part"));
     fs::write(&part, &body).map_err(|source| FetchError::Io {
         path: part.clone(),
@@ -380,7 +380,7 @@ pub fn parse_dtpp_metafile(
         match reader.read_event_into(&mut buf) {
             Ok(Event::Eof) => break,
             Ok(Event::Start(e)) => {
-                let tag = local_name_bytes(e.name().as_ref());
+                let tag = local_name(e.name().as_ref());
                 match tag.as_str() {
                     "digital_tpp" => {
                         let cycle_val = attr_value(&e, "cycle").unwrap_or_default();
@@ -423,25 +423,25 @@ pub fn parse_dtpp_metafile(
             }
             Ok(Event::Text(t)) if cur_record.is_some() => {
                 if let (Some(rec), Some(field)) = (cur_record.as_mut(), cur_field.as_deref()) {
-                    let text = String::from_utf8_lossy(t.as_ref());
-                    rec.push_text(field, &text);
+                    let text = t.as_ref();
+                    rec.push_text(field, text);
                 }
             }
             Ok(Event::GeneralRef(g)) if cur_record.is_some() => {
                 if let (Some(rec), Some(field)) = (cur_record.as_mut(), cur_field.as_deref()) {
-                    let decoded = match &*g {
-                        b"amp" => "&",
-                        b"lt" => "<",
-                        b"gt" => ">",
-                        b"quot" => "\"",
-                        b"apos" => "'",
+                    let decoded = match g.as_ref() {
+                        "amp" => "&",
+                        "lt" => "<",
+                        "gt" => ">",
+                        "quot" => "\"",
+                        "apos" => "'",
                         _ => "",
                     };
                     rec.push_text(field, decoded);
                 }
             }
             Ok(Event::End(e)) => {
-                let tag = local_name_bytes(e.name().as_ref());
+                let tag = local_name(e.name().as_ref());
                 match tag.as_str() {
                     "airport_name" => {
                         cur_airport = None;
@@ -587,7 +587,7 @@ pub fn compile_dtpp_records(
             .get(name)
             .ok_or_else(|| DtppCompileError::Encode(format!("missing PDF buffer for {name}")))?;
         let length = bytes.len() as u64;
-        let sha256_hex = format!("{:x}", Sha256::digest(bytes));
+        let sha256_hex = flightbag_core::lower_hex(&Sha256::digest(bytes));
         meta_by_name.insert(name.clone(), (next_offset, length, sha256_hex));
         next_offset = next_offset.saturating_add(length);
         pdf_blobs.push(bytes.clone());
@@ -671,7 +671,7 @@ pub fn write_dtpp_pack(
 ) -> Result<(EditionManifest, PublishedDtppManifest), DtppCompileError> {
     let bin_bytes = encode_dtpp_binary(compiled)?;
     let size_bytes = bin_bytes.len() as u64;
-    let sha256_hex = format!("{:x}", Sha256::digest(&bin_bytes));
+    let sha256_hex = flightbag_core::lower_hex(&Sha256::digest(&bin_bytes));
 
     if let Some(parent) = bin_path.parent() {
         fs::create_dir_all(parent).map_err(|source| DtppCompileError::Io {
@@ -958,12 +958,8 @@ fn iap_priority(chart_name: &str) -> u8 {
     }
 }
 
-pub(crate) fn local_name_bytes(raw: &[u8]) -> String {
-    let slice = match raw.iter().rposition(|&b| b == b':') {
-        Some(pos) => raw.get(pos + 1..).unwrap_or(raw),
-        None => raw,
-    };
-    String::from_utf8_lossy(slice).into_owned()
+pub(crate) fn local_name(raw: &str) -> String {
+    raw.rsplit(':').next().unwrap_or(raw).to_owned()
 }
 
 pub(crate) fn attr_value(elem: &BytesStart<'_>, target: &str) -> Option<String> {
@@ -971,8 +967,8 @@ pub(crate) fn attr_value(elem: &BytesStart<'_>, target: &str) -> Option<String> 
         let Ok(attr) = attr_res else {
             continue;
         };
-        if local_name_bytes(attr.key.as_ref()) == target {
-            return Some(String::from_utf8_lossy(&attr.value).into_owned());
+        if local_name(attr.key.as_ref()) == target {
+            return Some(attr.value.into_owned());
         }
     }
     None

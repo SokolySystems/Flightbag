@@ -24,6 +24,7 @@ mod airspace;
 mod cifp;
 mod cycle;
 mod edition;
+mod hex;
 mod rules;
 mod surface;
 
@@ -41,6 +42,7 @@ pub use cifp::{
 };
 pub use cycle::{AIRAC_CYCLE_SECONDS, AiracCycle, FlightbagError};
 pub use edition::{AuthoritySource, EditionManifest, SourceDigest};
+pub use hex::lower_hex;
 pub use rules::{ChartBounds, ChartKind, GeorefChartRef, SfraKind, SpecialFlightRuleArea};
 pub use surface::{
     AirportSurfaceGraph, FacilityCode, HoldShortNode, ParkingKind, ParkingSpot, RunwayDesignator,

@@ -314,7 +314,7 @@ fn lay_out_volume<'b>(
                 DtppCompileError::Encode(format!("missing PDF buffer for {name}"))
             })?;
             let length = bytes.len() as u64;
-            let digest = format!("{:x}", Sha256::digest(bytes));
+            let digest = flightbag_core::lower_hex(&Sha256::digest(bytes));
             placed.insert(name, (next_offset, length, digest));
             next_offset = next_offset.saturating_add(length);
             order.push(bytes);
@@ -439,7 +439,7 @@ pub fn write_fbdtpp01(
         path: path.to_path_buf(),
         source,
     })?;
-    Ok((size, format!("{:x}", hasher.finalize())))
+    Ok((size, flightbag_core::lower_hex(&hasher.finalize())))
 }
 
 fn write_file(path: &Path, bytes: &[u8]) -> Result<(), DtppCompileError> {

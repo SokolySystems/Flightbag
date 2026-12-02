@@ -23,7 +23,7 @@ fn split_output(root: &Path, tamper: bool) -> PathBuf {
         let sha = if tamper {
             "0".repeat(64)
         } else {
-            format!("{:x}", Sha256::digest(&bytes))
+            flightbag_core::lower_hex(&Sha256::digest(&bytes))
         };
         sheets.push(serde_json::json!({
             "id": id, "name": name, "file": format!("{id}.chartpack"),
