@@ -3,6 +3,7 @@
 //! rolling SHA-256 manifests.
 
 mod chartset;
+mod dtpp_volumes;
 mod index;
 mod ipfs;
 
@@ -56,6 +57,7 @@ Usage:
   flightbag build-nasr --out-dir <DIR> [--cycle <current|upcoming|YYYY-MM-DD>] [--cache-dir <DIR>] [--zip-path <FILE>] [--bbox <min_lon,min_lat,max_lon,max_lat>] [--skip-qa-floors]
   flightbag build-waypoints --out-dir <DIR> [--cycle <current|upcoming|YYYY-MM-DD>] [--cache-dir <DIR>] [--zip-path <FILE>] [--skip-qa-floors]
   flightbag build-cifp --out-dir <DIR> [--cycle <current|upcoming|YYYY-MM-DD>] [--cache-dir <DIR>] [--zip-path <FILE>] [--bbox <min_lon,min_lat,max_lon,max_lat>] [--skip-qa-floors]
+  flightbag build-dtpp-volumes --cycle <YYYY-MM-DD> --metafile <XML> --out-dir <DIR> [--zip <FILE>]... [--cache-dir <DIR>] [--max-pack-bytes <N>] [--max-fetches <N>] [--skip-qa-floors]
   flightbag build-dtpp --out-dir <DIR> [--cycle <current|upcoming|YYYY-MM-DD>] [--cache-dir <DIR>] [--metafile-path <FILE>] [--airports <CSV>] [--threads <N>] [--skip-qa-floors]
   flightbag build-charts --out-dir <DIR> [--series <vfr-all|vfr-sectional|vfr-terminal|ifr-low|ifr-high|all>] [--cycle <current|upcoming|YYYY-MM-DD>] [--cache-dir <DIR>] [--bbox <min_lon,min_lat,max_lon,max_lat>] [--max-zoom <Z>] [--threads <N>]
   flightbag chart-set --catalogue <FILE> --cycle <YYYY-MM-DD> --authority <SLUG> --file-prefix <PREFIX> --upstream-url <URL> --upstream-sha256 <HEX> --out-dir <CYCLE_DIR>
@@ -73,6 +75,7 @@ enum Command {
         now: Option<String>,
     },
     ChartSet(chartset::ChartSetArgs),
+    BuildDtppVolumes(dtpp_volumes::DtppVolumesArgs),
     Index(index::IndexArgs),
     IpfsCid(ipfs::IpfsCidArgs),
     IpfsDir(ipfs::IpfsDirArgs),
@@ -187,6 +190,11 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), CliError> {
+    // Diagnostics go to stderr; stdout carries each command's JSON report.
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_target(false)
+        .init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match parse_args(&args)? {
         Command::Help => {
@@ -195,6 +203,7 @@ fn run() -> Result<(), CliError> {
         }
         Command::Plan { now } => run_plan(now.as_deref()),
         Command::ChartSet(args) => chartset::run_chart_set(&args),
+        Command::BuildDtppVolumes(args) => dtpp_volumes::run_build_dtpp_volumes(&args),
         Command::Index(args) => index::run_index(&args, now_utc()),
         Command::IpfsCid(args) => ipfs::run_ipfs_cid(&args),
         Command::IpfsDir(args) => ipfs::run_ipfs_dir(&args),
@@ -969,6 +978,7 @@ fn parse_args(args: &[String]) -> Result<Command, CliError> {
         "build-waypoints" => parse_build_waypoints(args),
         "build-cifp" => parse_build_cifp(args),
         "build-dtpp" => parse_build_dtpp(args),
+        "build-dtpp-volumes" => dtpp_volumes::parse_build_dtpp_volumes(args),
         "build-charts" => parse_build_charts(args),
         "manifest" => parse_manifest_cmd(args),
         "sync" => parse_sync_cmd(args),

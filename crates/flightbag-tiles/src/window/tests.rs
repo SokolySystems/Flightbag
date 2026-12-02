@@ -7,6 +7,8 @@ const AT_CUTOVER: &str = "2026-11-26T09:01:00Z";
 
 fn entry(authority: &str, file: &str, from: &str, until: &str, size_bytes: u64) -> RollingEntry {
     RollingEntry {
+        title: None,
+        states: Vec::new(),
         authority: authority.to_owned(),
         effective_date: from.to_owned(),
         expires_date: until.to_owned(),
