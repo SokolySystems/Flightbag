@@ -29,6 +29,7 @@
 #                          for the same date, and uploads nothing
 #   ALARM_DAYS             alarm: days before the effective time an edition must be listed (default 7)
 #   SEED_ONLY              pending: true seeds the listed DTPP_DATE edition and builds nothing
+#   SEED_FILE              seed: this pack only (e.g. dtpp-pc-1.bin), to try the service on one
 #   IPFS_*                 seed: as for `scripts/ipfs-pin.sh` and `scripts/ipfs-car.sh`
 set -euo pipefail
 
@@ -281,6 +282,9 @@ seed() {
   rm -rf "$dir"
   mkdir -p "$dir"
   "$GH" release download "airac-$date" -p "$DTPP_VOLUME_MARKER" -D "$dir"
+  if [ -n "${SEED_FILE:-}" ] && ! jq -e --arg f "$SEED_FILE" 'any(.files[]; .file == $f)' "$dir/$DTPP_VOLUME_MARKER" >/dev/null; then
+    die "d-TPP volumes $date: $SEED_FILE is not a pack of this edition"
+  fi
   while IFS= read -r file; do
     "$GH" release download "airac-$date" -p "$file" -p "$file.cid.json" -D "$dir"
     record="$dir/$file.cid.json"
@@ -295,10 +299,10 @@ seed() {
       [ "$outcome" -eq 0 ] || failed=$((failed + 1))
     fi
     rm -f "$dir/$file"
-  done < <(jq -r '.files[].file' "$dir/$DTPP_VOLUME_MARKER")
+  done < <(jq -r --arg only "${SEED_FILE:-}" '.files[].file | select($only == "" or . == $only)' "$dir/$DTPP_VOLUME_MARKER")
   rm -rf "$dir"
   [ "$failed" -eq 0 ] || die "d-TPP volumes $date: the pinning service does not hold $failed pack(s); a rerun sends only those"
-  log "d-TPP volumes $date: the pinning service holds every pack"
+  log "d-TPP volumes $date: the pinning service holds every pack${SEED_FILE:+ asked for ($SEED_FILE)}"
 
   # A pin is dropped only once its edition has expired: its date is before the current edition's.
   plan="$(plan_at "${NOW_UTC:-}")"

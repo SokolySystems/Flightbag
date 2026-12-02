@@ -33,6 +33,11 @@ on:
         required: false
         type: boolean
         default: false
+      seed_file:
+        description: "With seed_only: push this one pack (e.g. dtpp-pc-1.bin) instead of all"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -134,6 +139,7 @@ jobs:
           EDITIONS: ${{ needs.plan.outputs.seed }}
           IPFS_PIN_SERVICE_URL: https://api.filebase.io/v1/ipfs
           IPFS_RPC_IMPORT_URL: https://rpc.filebase.io
+          SEED_FILE: ${{ inputs.seed_only == true && inputs.seed_file || '' }}
           IPFS_PIN_SERVICE_TOKEN: ${{ secrets.FILEBASE_API_TOKEN }}
           # Per pack: one upload of at most a few hundred MB, then the pin of blocks Filebase holds.
           IPFS_PIN_TIMEOUT_S: "900"

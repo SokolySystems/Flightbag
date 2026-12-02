@@ -284,6 +284,11 @@ rm "$provider/knobs/psa-stuck"
 grep -q 'psa unpin' "$provider/log" && fail "a failed seed must remove nothing"
 
 : >"$provider/log"
+if run_volumes "$now" "${seed_env[@]}" SEED_FILE=dtpp-xx-9.bin seed 2026-12-24; then fail "SEED_FILE must name a pack of the edition"; fi
+before="$(imports)"
+run_volumes "$now" "${seed_env[@]}" SEED_FILE="$(head -n 1 <<<"$packs")" seed 2026-12-24 || { show; fail "seeding one pack failed"; }
+grep -q 'holds every pack asked for' "$scratch/run.log" || { show; fail "a one-pack seed must say what it covered"; }
+[ "$(imports)" = "$((before + 1))" ] || fail "a one-pack seed must send exactly that pack"
 run_volumes "$now" "${seed_env[@]}" seed 2026-12-24 || { show; fail "seeding failed"; }
 grep -q 'the pinning service holds every pack' "$scratch/run.log" || { show; fail "the seed must confirm every pack"; }
 while IFS= read -r pack; do

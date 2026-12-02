@@ -167,9 +167,15 @@ psa_pin() {
     origins="$(kubo id --max-time 30 | jq -c '[.Addresses[]? | select(test("/(127\\.0\\.0\\.1|::1)/") | not)] | .[:20]')" || return 1
     request="$(jq -cn --arg cid "$cid" --arg name "$name" --argjson origins "$origins" \
       '{cid: $cid, name: $name, origins: $origins}' | psa POST /pins --data-binary @-)" || return 1
-    # The service reaches a node behind NAT only through a connection the node opens.
+    # The service reaches a node behind NAT only through a connection the node opens; what was
+    # offered and dialled is logged, since a fetch that never starts says nothing on its own.
+    log "IPFS: offered $name ($cid) from $(jq -r 'join(" ")' <<<"$origins")"
     while IFS= read -r delegate; do
-      kubo "swarm/connect?arg=$(jq -rn --arg a "$delegate" '$a|@uri')" --max-time 30 >/dev/null 2>&1 || true
+      if kubo "swarm/connect?arg=$(jq -rn --arg a "$delegate" '$a|@uri')" --max-time 30 >/dev/null 2>&1; then
+        log "IPFS: connected to delegate $delegate"
+      else
+        warn "IPFS: could not connect to delegate $delegate"
+      fi
     done < <(jq -r '.delegates[]?' <<<"$request")
   fi
   deadline=$((SECONDS + IPFS_PIN_TIMEOUT_S))
