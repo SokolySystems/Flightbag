@@ -99,6 +99,39 @@ jobs:
       - id: deployment
         uses: actions/deploy-pages@v4
 
+  # The only job that sees the IPNS keys: the `ipns-publish` environment holds them and admits
+  # `main` alone. It signs from the rolling manifest the publish job left on its Release, and
+  # runs after a failed publish too, because the names must stay fresh either way.
+  ipns:
+    name: Sign product IPNS names
+    needs: publish
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: ipns-publish
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Kubo
+        run: ./scripts/install-kubo.sh "$RUNNER_TEMP/kubo" >>"$GITHUB_PATH"
+
+      - name: Check the keys and sign the names
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Until set to `true`, the job only proves every key matches `ipns-names.json`.
+          IPNS_CI_PUBLISH: ${{ vars.IPNS_CI_PUBLISH }}
+          IPNS_KEY_FAA_CIFP: ${{ secrets.IPNS_KEY_FAA_CIFP }}
+          IPNS_KEY_FAA_DTPP: ${{ secrets.IPNS_KEY_FAA_DTPP }}
+          IPNS_KEY_FAA_IFR_HIGH: ${{ secrets.IPNS_KEY_FAA_IFR_HIGH }}
+          IPNS_KEY_FAA_IFR_LOW: ${{ secrets.IPNS_KEY_FAA_IFR_LOW }}
+          IPNS_KEY_FAA_NASR: ${{ secrets.IPNS_KEY_FAA_NASR }}
+          IPNS_KEY_FAA_NASR_WAYPOINTS: ${{ secrets.IPNS_KEY_FAA_NASR_WAYPOINTS }}
+          IPNS_KEY_FAA_VFR_SECTIONAL_CHARTPACK: ${{ secrets.IPNS_KEY_FAA_VFR_SECTIONAL_CHARTPACK }}
+          IPNS_KEY_FAA_VFR_TERMINAL: ${{ secrets.IPNS_KEY_FAA_VFR_TERMINAL }}
+        run: ./scripts/ipns-ci.sh
+
   # Reported separately so a verified NASR edition still deploys when another effective product
   # is missing, while the run as a whole turns red.
   verdict:

@@ -18,12 +18,20 @@
 # Kubo republishes every record while it runs; IPNS_LIFETIME only bounds how long a copy that
 # a DHT peer still holds stays valid while the node is down.
 #
+# Each record's sequence is the Unix time of the run, not one more than the node's last record:
+# several nodes sign for the same names (`scripts/ipns-ci.sh` on a fresh node every run), and a
+# clock-ordered sequence lets the latest signature win on every node and DHT peer.
+#
 # Environment:
 #   IPFS_KUBO_RPC_URL    Kubo RPC API holding the keys (required)
 #   IPFS_KUBO_RPC_TOKEN  bearer token of that API
 #   IPNS_STATE_DIR       last published CID per authority (default ~/.flightbag-ipns)
 #   IPNS_LIFETIME        record lifetime (default 8760h)
 #   IPNS_TTL             how long resolvers may cache a record (default 1h)
+#   IPNS_SEQUENCE        sequence of every record this run signs (default: Unix time now)
+#   IPNS_EXPORT_DIR      when set, each published authority's signed record and product
+#                        manifest are written there as <authority>.ipns-record and
+#                        <authority>.car, for `ipfs name put` and `ipfs dag import` elsewhere
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -34,6 +42,8 @@ source "$ROOT/scripts/ipfs-pin.sh"
 STATE="${IPNS_STATE_DIR:-$HOME/.flightbag-ipns}"
 LIFETIME="${IPNS_LIFETIME:-8760h}"
 TTL="${IPNS_TTL:-1h}"
+SEQUENCE="${IPNS_SEQUENCE:-$(date +%s)}"
+EXPORT="${IPNS_EXPORT_DIR:-}"
 PIN_PREFIX="flightbag-ipns/"
 [ "$#" -gt 0 ] || { echo "usage: ipns-publish.sh <manifest>..." >&2; exit 2; }
 
@@ -43,6 +53,7 @@ warn() { echo "warning: $*" >&2; }
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$STATE"
+[ -z "$EXPORT" ] || mkdir -p "$EXPORT"
 
 sources=()
 for source in "$@"; do
@@ -78,8 +89,12 @@ while IFS= read -r authority; do
   previous="$(cat "$STATE/$authority.cid" 2>/dev/null || true)"
   if [ "$previous" != "$cid" ]; then
     log "publishing $authority ($cid) as $name"
-    kubo "name/publish?arg=/ipfs/$cid&key=$key&lifetime=$LIFETIME&ttl=$TTL&allow-offline=true" \
+    kubo "name/publish?arg=/ipfs/$cid&key=$key&lifetime=$LIFETIME&ttl=$TTL&sequence=$SEQUENCE&allow-offline=true" \
       --max-time 300 >/dev/null
+    if [ -n "$EXPORT" ]; then
+      kubo "name/get?arg=$name" --max-time 120 -o "$EXPORT/$authority.ipns-record"
+      kubo "dag/export?arg=$cid" --max-time 120 -o "$EXPORT/$authority.car"
+    fi
     printf '%s\n' "$cid" >"$STATE/$authority.cid"
     if [ -n "$previous" ]; then
       kubo "pin/rm?arg=$previous&recursive=true" --max-time 120 >/dev/null \
