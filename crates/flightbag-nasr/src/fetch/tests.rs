@@ -77,3 +77,20 @@ fn total_size_comes_from_content_range_or_whole_body_length() {
     assert_eq!(total_size_bytes(206, Some("bytes 0-0/*"), Some("1")), None);
     assert_eq!(total_size_bytes(404, None, Some("397")), None);
 }
+
+#[test]
+fn hash_file_gives_the_standard_lowercase_sha256_hex() {
+    // FIPS 180-2 test vector for "abc": the published `sha256_hex` must keep this exact form
+    // across `sha2` releases.
+    let path = std::env::temp_dir().join(format!("flightbag-hash-abc-{}", std::process::id()));
+    std::fs::write(&path, b"abc").unwrap();
+    let hashed = hash_file(&path);
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(
+        hashed.unwrap(),
+        (
+            3,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".to_owned()
+        )
+    );
+}

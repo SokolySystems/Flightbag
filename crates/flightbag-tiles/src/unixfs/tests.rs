@@ -117,7 +117,7 @@ fn reports_the_sha256_of_the_file_bytes() {
     );
     assert_eq!(
         import(200_000, 1024).sha256_hex,
-        format!("{:x}", Sha256::digest(pattern(200_000)))
+        flightbag_core::lower_hex(&Sha256::digest(pattern(200_000)))
     );
 }
 
