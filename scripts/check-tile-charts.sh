@@ -164,12 +164,27 @@ run_tiles "$now" build ifr_high/2026-10-29 || { show; fail "rebuilding ifr_high 
 for name in ifr_high.pmtiles.sha256 ifr_high.pmtiles.cid.json; do cp "$rel/$name" "$FAKE_GH_ROOT/airac-2026-12-24/"; done
 jq '.effective_date = "2026-12-24" | .effective_from_utc = "2026-12-24T09:01:00Z" | .effective_until_utc = "2027-02-18T09:01:00Z" | .expires_date = "2027-02-18"' \
     "$rel/chart_faa_ifr_high.json" >"$FAKE_GH_ROOT/airac-2026-12-24/chart_faa_ifr_high.json"
+# An IPFS-only artifact has no other source: it is listed only once its seed recorded the
+# pinning service holding exactly its CID.
+for pinned in none '{"schema_version": 1, "cids": ["bafy-other"]}'; do
+    [ "$pinned" = none ] || printf '%s' "$pinned" >"$rel/ifr_high.pmtiles.pinned.json"
+    run_publisher "2026-11-24T04:00:00Z" || { cat "$scratch/run.log" >&2; fail "publisher run exited non-zero"; }
+    expect_json "$site/manifest.json" '[.entries[] | select(.authority == "faa_ifr_high")] == []' \
+        "an IPFS-only edition must not be listed before its CID is recorded as pinned ($pinned)"
+    grep -q 'ifr_high 2026-10-29: the pinning service is not recorded as holding ifr_high.pmtiles' "$scratch/run.log" \
+        || { cat "$scratch/run.log" >&2; fail "the publisher must say why it held the edition back"; }
+done
+jq -n --arg c "$(jq -r '.cid' "$rel/ifr_high.pmtiles.cid.json")" '{schema_version: 1, cids: ["bafy-earlier", $c]}' \
+    >"$rel/ifr_high.pmtiles.pinned.json"
+cp "$rel/ifr_high.pmtiles.pinned.json" "$FAKE_GH_ROOT/airac-2026-12-24/"
 run_publisher "2026-11-24T04:00:00Z" || { cat "$scratch/run.log" >&2; fail "publisher run exited non-zero"; }
 expect_json "$site/manifest.json" '[.entries[] | select(.authority == "faa_ifr_high") | .effective_date] == ["2026-10-29"]' \
     "only the tile-service edition in force may be listed"
 expect_json "$site/manifest.json" '[.entries[] | select(.authority == "faa_ifr_high")][0] | .storage == "ipfs" and (.ipfs_cid | startswith("baf"))' \
     "a tile-service edition is listed by CID"
 expect_log '^build charts' 0 "the publisher must not build tile-service products"
+# The seed below writes the record itself; the one placed here for the publisher must not stand in for it.
+rm "$rel/ifr_high.pmtiles.pinned.json"
 
 # Seed: the PMTiles are pushed as a CAR and pinned by name; nothing is fetched from this runner,
 # and only this product's expired pins go.
@@ -214,11 +229,14 @@ if run_tiles "$now" "${seed_env[@]}" seed ifr_high/2026-10-29; then fail "a PMTi
 run_tiles "$now" "${seed_env[@]}" seed ifr_high/2026-10-29 || { show; fail "seeding failed"; }
 grep -q "the pinning service holds $cid" "$scratch/run.log" || { show; fail "the seed must confirm the pin"; }
 grep -qx "rpc import $cid" "$provider/log" || { cat "$provider/log" >&2; fail "the PMTiles must arrive as a CAR whose root is its listed CID"; }
-curl -fsS -H "Authorization: Bearer test-token" "$psa/pins?cid=$cid&status=pinned" | jq -e '.count == 1' >/dev/null \
-    || fail "the PMTiles must be pinned exactly once"
+curl -fsS -H "Authorization: Bearer test-token" "$psa/pins?cid=$cid&status=pinned" \
+    | jq -e '.count == 1 and .results[0].pin.name == "flightbag-airac-ifr_high-2026-10-29/ifr_high.pmtiles"' >/dev/null \
+    || fail "the PMTiles must be pinned exactly once, under its own name, so retention can remove it"
 grep -q '^kubo \|origins' "$provider/log" && { cat "$provider/log" >&2; fail "the seed must not serve the PMTiles from a node"; }
 expect_json "$rel/ifr_high.pmtiles.pinned.json" ".cids == [\"$cid\"]" "the seed must record the pinned CID on the Release"
-[ "$(grep -c 'psa unpin' "$provider/log")" = 1 ] || { cat "$provider/log" >&2; fail "exactly one expired pin of this product must go"; }
+# The pin the stuck run above left unfinished is dropped before the import; it is not expired.
+[ "$(grep 'psa unpin' "$provider/log" | grep -vc ' flightbag-airac-ifr_high-2026-10-29/')" = 1 ] \
+    || { cat "$provider/log" >&2; fail "exactly one expired pin of this product must go"; }
 grep -q 'psa unpin flightbag-airac-ifr_high-2026-09-03 ' "$provider/log" || { cat "$provider/log" >&2; fail "the product's expired pin must go"; }
 
 # A held edition is not sent again: every run seeds every listed edition, cheaply.

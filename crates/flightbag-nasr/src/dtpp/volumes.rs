@@ -43,7 +43,8 @@ const CATALOG_BYTES_PER_RECORD: u64 = 512;
 pub struct DtppVolumeRecord {
     /// The plate.
     pub record: ParsedDtppRecord,
-    /// Two-letter FAA state code of the airport (`"NJ"`; `"XX"` for the Pacific territories).
+    /// Two-letter state or territory code of the airport (`"NJ"`, `"GU"`); see
+    /// [`airport_state`].
     pub state: String,
 }
 
@@ -74,7 +75,12 @@ impl DtppVolume {
 
     /// Sorted, distinct state codes of the volume's airports.
     pub fn states(&self) -> Vec<String> {
-        let set: BTreeSet<&str> = self.records.iter().map(|r| r.state.as_str()).collect();
+        let set: BTreeSet<&str> = self
+            .records
+            .iter()
+            .map(|r| r.state.as_str())
+            .filter(|state| !state.is_empty())
+            .collect();
         set.into_iter().map(str::to_owned).collect()
     }
 }
@@ -260,6 +266,23 @@ fn added_bytes(
     Ok(total)
 }
 
+/// The state or territory code of an airport in metafile state `state` and city `city`. The
+/// metafile files every Pacific territory under the placeholder `XX` ("PACIFIC TERRITORIES") and
+/// names the territory after the city (`"TAMUNING,GU"`); that suffix is used instead, with the
+/// FAA's `QM` (Midway) and `QW` (Wake) given as `UM`, their ISO 3166 code. Anything else stays as
+/// filed, and an `XX` city without a usable suffix gives an empty code, which lists no state.
+pub fn airport_state(state: &str, city: &str) -> String {
+    if state != "XX" {
+        return state.to_owned();
+    }
+    let suffix = city.rsplit_once(',').map_or("", |(_, code)| code.trim());
+    match suffix {
+        "QM" | "QW" => "UM".to_owned(),
+        code if code.len() == 2 && code.bytes().all(|b| b.is_ascii_uppercase()) => code.to_owned(),
+        _ => String::new(),
+    }
+}
+
 /// Accepts identifiers that are safe in a filename: `A-Z`, `0-9` and `-`.
 fn valid_volume_id(id: &str) -> bool {
     !id.is_empty()
@@ -274,6 +297,7 @@ fn valid_volume_id(id: &str) -> bool {
 struct Walk {
     saw_root: bool,
     state: String,
+    city: String,
     volume: String,
     airport: Option<(String, String, String)>,
     record: Option<Scratch>,
@@ -301,7 +325,10 @@ impl Walk {
                 self.saw_root = true;
             }
             "state_code" => self.state = upper("ID"),
-            "city_name" => self.volume = upper("volume"),
+            "city_name" => {
+                self.volume = upper("volume");
+                self.city = upper("ID");
+            }
             "airport_name" => {
                 let faa = upper("apt_ident");
                 let icao = upper("icao_ident");
@@ -352,10 +379,13 @@ impl Walk {
                     .or_default()
                     .push(DtppVolumeRecord {
                         record,
-                        state: self.state.clone(),
+                        state: airport_state(&self.state, &self.city),
                     });
             }
-            "city_name" => self.volume.clear(),
+            "city_name" => {
+                self.volume.clear();
+                self.city.clear();
+            }
             "state_code" => self.state.clear(),
             _ => {
                 if self.field.as_deref() == Some(tag) {

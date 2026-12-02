@@ -14,10 +14,12 @@ bytes is caught rather than echoed. Files under <state-dir>:
                  wrong-cid  psa-wrong-cid  psa-stuck
                  psa-remote-node (the service's source is a node other than this fake)
                  import-unauthorized (`dag/import` refuses the token)  import-fails
+                 import-unlisted (the Pinning Service API does not list an import's pin)
                  gateway-200  gateway-no-cors  gateway-bad-range  gateway-down
 """
 
 import base64
+import itertools
 import hashlib
 import json
 import sys
@@ -34,6 +36,7 @@ NAMES = {}
 BLOCKS = {}  # cid -> bytes (a whole single-leaf file, or a directory node)
 KUBO_PINS = {}  # cid -> name
 PSA_PINS = []  # {"requestid", "status", "pin": {"cid", "name", "origins"}}
+REQUEST_IDS = itertools.count(1)  # never reused, as at a real service, even after a pin is removed
 IMPORTED = set()  # CIDs whose blocks arrived through `dag/import`, as at a pinning service
 
 
@@ -172,9 +175,11 @@ class Handler(BaseHTTPRequestHandler):
                 IMPORTED.add(cid)
                 root = root or cid  # `ipfs dag export` writes the root first
                 at = end
-            # As at Filebase, the import is itself a pin, listed by the Pinning Service API.
-            if root and not knob("psa-stuck"):
-                PSA_PINS.append({"requestid": f"import-{len(PSA_PINS) + 1}", "status": "pinned", "pin": {"cid": root, "name": root}})
+            # The import is itself a pin, listed by the Pinning Service API under a name the
+            # service picks.
+            if root and not knob("import-unlisted"):
+                status = "queued" if knob("psa-stuck") else "pinned"
+                PSA_PINS.append({"requestid": f"import-{next(REQUEST_IDS)}", "status": status, "pin": {"cid": root, "name": root}})
             record(f"rpc import {root}")
             return self.reply(200, {"Root": {"Cid": {"/": root}, "PinErrorMsg": ""}})
         if command == "cat":
@@ -252,7 +257,7 @@ class Handler(BaseHTTPRequestHandler):
             # Filebase refuses a second pin under a name already in the bucket.
             if any(p["pin"].get("name") == wanted.get("name") for p in PSA_PINS):
                 return self.reply(409, {"error": {"reason": "NAMING CONFLICT"}})
-            pin = {"requestid": f"request-{len(PSA_PINS) + 1}", "status": "pinning", "pin": wanted}
+            pin = {"requestid": f"request-{next(REQUEST_IDS)}", "status": "pinning", "pin": wanted}
             PSA_PINS.append(pin)
             record(f"psa pin {wanted['name']} {wanted['cid']}")
             return self.reply(202, shown(pin))

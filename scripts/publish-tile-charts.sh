@@ -178,9 +178,8 @@ seed() {
     return 0
   fi
   artifact="$(product_artifact "$product")"
-  # Retention removes this product's pins requested by name, never the publisher's
-  # (`flightbag-airac-<date>`) or the IPNS job's. A CAR import's pin carries a name Filebase
-  # chooses (logged by `ipfs_car_await_pinned`) and is not removed here.
+  # Retention removes this product's pins by name, never the publisher's (`flightbag-airac-<date>`)
+  # or the IPNS job's; `ipfs_car_push` gives the import's pin that name.
   prefix="flightbag-airac-$product-"
   dir="$(mkdir -p "$WORK/seed" && cd "$WORK/seed" && pwd)/$date"
   rm -rf "$dir"
@@ -188,7 +187,7 @@ seed() {
   cid="$(jq -er '.cid' "$dir/$artifact.cid.json")" || die "$product $date: $artifact.cid.json names no CID"
   [ "$(sha256_of "$dir/$artifact")" = "$(jq -r '.sha256_hex' "$dir/$artifact.cid.json")" ] \
     || die "$product $date: $artifact does not match $artifact.cid.json"
-  ipfs_car_push "$dir/$artifact" "$cid" || outcome=$?
+  ipfs_car_push "$dir/$artifact" "$cid" "$prefix$date/$artifact" || outcome=$?
   [ "$outcome" -ne 3 ] || die "$product $date: the pinning service refused the token"
   [ "$outcome" -eq 0 ] || die "$product $date: the pinning service does not hold $cid; the next run sends it again"
   log "$product $date: the pinning service holds $cid"
