@@ -69,5 +69,5 @@ gh release upload "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --clobber "$IPNS_EXPORT
 log "IPNS: signed $(jq 'length' "$IPNS_EXPORT_DIR/names.json") names; records on Release $RELEASE_TAG"
 
 if [ -n "${IPFS_PIN_SERVICE_TOKEN:-}" ]; then
-  "$ROOT/scripts/ipns-pin-service.sh" "$IPNS_EXPORT_DIR/names.json" "$IPNS_STATE_DIR"
+  "$ROOT/scripts/ipns-pin-service.sh" "${IPNS_NAMES_FILE:-$ROOT/ipns-names.json}" "$IPNS_STATE_DIR"
 fi

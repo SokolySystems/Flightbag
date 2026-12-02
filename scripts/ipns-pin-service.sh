@@ -7,9 +7,13 @@
 #   IPFS_KUBO_RPC_URL=… IPFS_PIN_SERVICE_URL=… IPFS_PIN_SERVICE_TOKEN=… \
 #     scripts/ipns-pin-service.sh <names.json> <state-dir>
 #
-# <names.json> lists the published authorities and <state-dir> holds each one's product
-# manifest CID as <authority>.cid (both from `ipns-publish.sh`); the node must hold those
-# manifests. Pins are requested, not awaited. The service fetches from any provider (the
+# <names.json> maps every product authority to its IPNS name (`ipns-names.json`). <state-dir>
+# holds <authority>.cid, the product manifest CID, of each authority this run signed
+# (`ipns-publish.sh`). Any other name is signed elsewhere, such as the operator's node for charts
+# not on Releases, and is resolved on the network instead, so that what every listed name
+# points at stays pinned whoever signs it. When a name does not resolve, or its manifest cannot
+# be fetched, that product's pins are kept as they are for this run. Pins are requested, not
+# awaited. The service fetches from any provider (the
 # operator's node keeps every file), and a later run finds the request still open instead of
 # adding another. A failed request is replaced. A pin under the prefix whose CID no product
 # lists any more is removed, so the service holds the current and upcoming editions only.
@@ -39,13 +43,28 @@ if ! psa GET "/pins?limit=1" >/dev/null 2>"$work/auth"; then
 fi
 
 # CID, pin name: one line per product manifest and per listed file, first name kept.
-while IFS= read -r authority; do
-  cid="$(cat "$STATE/$authority.cid")"
-  printf '%s\t%s\n' "$cid" "$PREFIX$authority"
-  kubo "cat?arg=$cid" --max-time 60 \
-    | jq -r --arg p "$PREFIX$authority/" \
-      '.entries[] | select(.ipfs_cid) | [.ipfs_cid, $p + (.effective_date // "undated") + "/" + .file] | @tsv'
-done < <(jq -r 'keys[]' "$NAMES") | sort -t $'\t' -k1,1 -u >"$work/wanted"
+: >"$work/listed"
+: >"$work/kept" # authorities whose pins this run leaves alone
+while IFS=$'\t' read -r authority name; do
+  if [ -s "$STATE/$authority.cid" ]; then
+    cid="$(cat "$STATE/$authority.cid")"
+  elif ! cid="$(kubo "name/resolve?arg=$name&nocache=true" --max-time 120 2>/dev/null | jq -er '.Path | ltrimstr("/ipfs/")')"; then
+    warn "$authority ($name) does not resolve; its pins are kept as they are"
+    echo "$authority" >>"$work/kept"
+    continue
+  fi
+  if ! kubo "cat?arg=$cid" --max-time 120 >"$work/product.json" 2>/dev/null \
+    || ! jq -e '.entries | type == "array"' "$work/product.json" >/dev/null 2>&1; then
+    warn "the $authority product manifest $cid could not be read; its pins are kept as they are"
+    echo "$authority" >>"$work/kept"
+    continue
+  fi
+  printf '%s\t%s\n' "$cid" "$PREFIX$authority" >>"$work/listed"
+  jq -r --arg p "$PREFIX$authority/" \
+    '.entries[] | select(.ipfs_cid) | [.ipfs_cid, $p + (.effective_date // "undated") + "/" + .file] | @tsv' \
+    "$work/product.json" >>"$work/listed"
+done < <(jq -r 'to_entries[] | [.key, .value] | @tsv' "$NAMES")
+sort -t $'\t' -k1,1 -u "$work/listed" >"$work/wanted"
 
 psa GET "/pins?name=$PREFIX&match=partial&status=queued,pinning,pinned,failed&limit=1000" \
   | jq -r '.results[] | [.pin.cid, .requestid, .status, .pin.name] | @tsv' >"$work/held"
@@ -94,9 +113,11 @@ while IFS=$'\t' read -r cid name; do
   failed=$((failed + 1))
 done <"$work/wanted"
 
-while IFS=$'\t' read -r cid request _; do
+while IFS=$'\t' read -r cid request _ name; do
   grep -q "^$cid"$'\t' "$work/wanted" && continue
   grep -qx "$request" "$work/settled" && continue
+  authority="${name#"$PREFIX"}"
+  grep -qx "${authority%%/*}" "$work/kept" && continue
   if psa DELETE "/pins/$request" >/dev/null; then
     removed=$((removed + 1))
   else
