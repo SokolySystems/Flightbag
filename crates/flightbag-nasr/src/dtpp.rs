@@ -380,7 +380,7 @@ pub fn parse_dtpp_metafile(
         match reader.read_event_into(&mut buf) {
             Ok(Event::Eof) => break,
             Ok(Event::Start(e)) => {
-                let tag = local_name_bytes(e.name().as_ref());
+                let tag = local_name(e.name().as_ref());
                 match tag.as_str() {
                     "digital_tpp" => {
                         let cycle_val = attr_value(&e, "cycle").unwrap_or_default();
@@ -423,25 +423,25 @@ pub fn parse_dtpp_metafile(
             }
             Ok(Event::Text(t)) if cur_record.is_some() => {
                 if let (Some(rec), Some(field)) = (cur_record.as_mut(), cur_field.as_deref()) {
-                    let text = String::from_utf8_lossy(t.as_ref());
-                    rec.push_text(field, &text);
+                    let text = t.as_ref();
+                    rec.push_text(field, text);
                 }
             }
             Ok(Event::GeneralRef(g)) if cur_record.is_some() => {
                 if let (Some(rec), Some(field)) = (cur_record.as_mut(), cur_field.as_deref()) {
                     let decoded = match g.as_ref() {
-                        b"amp" => "&",
-                        b"lt" => "<",
-                        b"gt" => ">",
-                        b"quot" => "\"",
-                        b"apos" => "'",
+                        "amp" => "&",
+                        "lt" => "<",
+                        "gt" => ">",
+                        "quot" => "\"",
+                        "apos" => "'",
                         _ => "",
                     };
                     rec.push_text(field, decoded);
                 }
             }
             Ok(Event::End(e)) => {
-                let tag = local_name_bytes(e.name().as_ref());
+                let tag = local_name(e.name().as_ref());
                 match tag.as_str() {
                     "airport_name" => {
                         cur_airport = None;
@@ -958,12 +958,8 @@ fn iap_priority(chart_name: &str) -> u8 {
     }
 }
 
-pub(crate) fn local_name_bytes(raw: &[u8]) -> String {
-    let slice = match raw.iter().rposition(|&b| b == b':') {
-        Some(pos) => raw.get(pos + 1..).unwrap_or(raw),
-        None => raw,
-    };
-    String::from_utf8_lossy(slice).into_owned()
+pub(crate) fn local_name(raw: &str) -> String {
+    raw.rsplit(':').next().unwrap_or(raw).to_owned()
 }
 
 pub(crate) fn attr_value(elem: &BytesStart<'_>, target: &str) -> Option<String> {
@@ -971,8 +967,8 @@ pub(crate) fn attr_value(elem: &BytesStart<'_>, target: &str) -> Option<String> 
         let Ok(attr) = attr_res else {
             continue;
         };
-        if local_name_bytes(attr.key.as_ref()) == target {
-            return Some(String::from_utf8_lossy(&attr.value).into_owned());
+        if local_name(attr.key.as_ref()) == target {
+            return Some(attr.value.into_owned());
         }
     }
     None
