@@ -21,6 +21,27 @@ fail() {
     echo "FAIL: $*" >&2
     exit 1
 }
+
+# Every listed name is signed by the publisher, so its key must reach the signing step: a name
+# without its secret fails every run at the key import, and a secret no name lists is a key the
+# job holds for nothing. Each fold target is a listed name, or its authorities go unpublished.
+signing="$(sed -n '/^  ipns:/,/^  [a-z-]*:$/p' "$root/.github/workflows/airac-pages.yml")"
+while IFS= read -r authority; do
+    var="IPNS_KEY_$(tr '[:lower:]' '[:upper:]' <<<"$authority")"
+    grep -qxF "          $var: \${{ secrets.$var }}" <<<"$signing" \
+        || fail "$authority is in ipns-names.json, so the ipns job's signing step needs $var from its secret"
+done < <(jq -r 'keys[]' "$root/ipns-names.json")
+while IFS= read -r var; do
+    jq -e --arg a "$(tr '[:upper:]' '[:lower:]' <<<"${var#IPNS_KEY_}")" 'has($a)' "$root/ipns-names.json" >/dev/null \
+        || fail "$var reaches a workflow, but ipns-names.json lists no such name"
+done < <(grep -ohE 'IPNS_KEY_[A-Z0-9_]+' "$root"/.github/workflows/*.y*ml | sort -u)
+fold="$(sed -n "s/^DEFAULT_FOLD='\(.*\)'$/\1/p" "$root/scripts/ipns-publish.sh")"
+[ -n "$fold" ] || fail "ipns-publish.sh must declare DEFAULT_FOLD on one line"
+jq -e --slurpfile names "$root/ipns-names.json" 'to_entries | all(.value as $t | $names[0] | has($t))' <<<"$fold" >/dev/null \
+    || fail "every authority in DEFAULT_FOLD must fold into a name ipns-names.json lists"
+jq -e '.world_terrain_dem_region == "world_terrain_dem"' <<<"$fold" >/dev/null \
+    || fail "the terrain regions follow the world terrain name"
+
 command -v ipfs >/dev/null 2>&1 || fail "Kubo (ipfs) is not on PATH; run scripts/install-kubo.sh"
 
 # Starts an isolated node and sets node_url to its RPC URL once the API answers. Not run in a
