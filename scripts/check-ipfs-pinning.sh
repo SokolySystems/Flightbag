@@ -315,6 +315,7 @@ expect_calls '^kubo name ' 2 "each authority with a key is published once"
 expect_calls '^kubo name flightbag-faa_cifp ' 0 "an authority without an operator key is never published"
 expect_json "$scratch/names.json" 'keys == ["faa_nasr", "faa_vfr_terminal"] and (.faa_nasr | startswith("k51"))' "names are reported per authority"
 grep -q 'lifetime=8760h ttl=1h' "$provider/log" || fail "records carry the long lifetime and a short TTL"
+grep -Eq 'seq=[0-9]{10}$' "$provider/log" || fail "records are sequenced by the Unix time of the run"
 nasr_cid="$(cat "$scratch/ipns-state/faa_nasr.cid")"
 curl -fsS "$base/ipfs/$nasr_cid" >"$scratch/nasr-product.json" || fail "the published product manifest must be pinned"
 expect_json "$scratch/nasr-product.json" '[.entries[].file] == ["airspace.pmtiles"] and .schema_version == 2' \

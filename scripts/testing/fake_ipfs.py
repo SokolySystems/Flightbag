@@ -158,7 +158,7 @@ class Handler(BaseHTTPRequestHandler):
             if key not in KEYS or not path.startswith("/ipfs/") or path[len("/ipfs/"):] not in BLOCKS:
                 return self.reply(500, {"Message": f"cannot publish {path} under {key}", "Type": "error"})
             NAMES[KEYS[key]] = path
-            record(f"kubo name {key} {path} lifetime={query.get('lifetime', '')} ttl={query.get('ttl', '')}")
+            record(f"kubo name {key} {path} lifetime={query.get('lifetime', '')} ttl={query.get('ttl', '')} seq={query.get('sequence', '')}")
             return self.reply(200, {"Name": KEYS[key], "Value": path})
         if command == "swarm/connect":
             record(f"kubo connect {query['arg']}")

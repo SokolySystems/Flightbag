@@ -19,5 +19,8 @@ jobs:
           components: rustfmt, clippy
           targets: thumbv7em-none-eabihf, wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+      # `scripts/check-ipns-keys.sh` signs with throwaway keys on real Kubo nodes.
+      - name: Install Kubo
+        run: ./scripts/install-kubo.sh "$RUNNER_TEMP/kubo" >>"$GITHUB_PATH"
       - name: Run workspace CI suite
         run: ./scripts/ci.sh
