@@ -11,6 +11,10 @@ use thiserror::Error;
 
 use crate::pyramid::{MAX_ZOOM, MIN_ZOOM};
 
+mod codec;
+
+pub use codec::{PUBLISHED_GZIP_LEVEL, PublishedGzip};
+
 /// Errors encountered while writing `PMTiles` archives or JSON manifests.
 #[derive(Debug, Error)]
 pub enum ArchiveError {
@@ -162,9 +166,12 @@ fn write_pmtiles_internal(
     let center_lon = ((bounds.0 + bounds.2) * 0.5).clamp(-180.0, 180.0);
     let center_lat = ((bounds.1 + bounds.3) * 0.5).clamp(-85.0, 85.0);
 
-    let mut writer = PmTilesWriter::new(tile_type)
-        .internal_compression(Compression::Gzip)
-        .tile_compression(tile_compression)
+    let builder = PmTilesWriter::new(tile_type).internal_codec(PublishedGzip);
+    let builder = match tile_compression {
+        Compression::Gzip => builder.tile_codec(PublishedGzip),
+        other => builder.tile_compression(other),
+    };
+    let mut writer = builder
         .min_zoom(min_zoom)
         .max_zoom(max_zoom)
         .bounds(bounds.0, bounds.1, bounds.2, bounds.3)

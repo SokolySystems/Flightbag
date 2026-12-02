@@ -19,10 +19,12 @@ repository = "https://github.com/luofang34/Flightbag"
 flightbag-core = { path = "crates/flightbag-core" }
 flightbag-nasr = { path = "crates/flightbag-nasr" }
 flightbag-tiles = { path = "crates/flightbag-tiles" }
-flate2 = "1.1"
+# zlib-rs is the deflate backend of every published gzip stream (see
+# flightbag_tiles::archive::PublishedGzip); `pmtiles` enables it too, so naming it here pins it.
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 i_overlay = "4.5"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
-pmtiles = { version = "0.19", default-features = false, features = ["write"] }
+pmtiles = { version = "0.28", default-features = false, features = ["write"] }
 quick-xml = "0.42"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -33,8 +35,7 @@ tracing = { version = "0.1", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 ureq = "3"
 world-core = { git = "https://github.com/luofang34/world", rev = "8f09edf87317bc4981d19d9a5258c9d863d1fb2c" }
-# Not zip's "deflate" feature: it turns on flate2's zlib-rs backend, which Cargo then applies to
-# every gzip encoder in the workspace, changing the bytes (and CIDs) of published PMTiles.
+# Reading is all zip does here, so only the flate2 inflater: "deflate" would add the zopfli encoder.
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 [workspace.lints.rust]
