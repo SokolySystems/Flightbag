@@ -286,20 +286,32 @@ grep -q 'psa unpin' "$provider/log" && fail "a failed seed must remove nothing"
 : >"$provider/log"
 if run_volumes "$now" "${seed_env[@]}" SEED_FILE=dtpp-xx-9.bin seed 2026-12-24; then fail "SEED_FILE must name a pack of the edition"; fi
 before="$(imports)"
-run_volumes "$now" "${seed_env[@]}" SEED_FILE="$(head -n 1 <<<"$packs")" seed 2026-12-24 || { show; fail "seeding one pack failed"; }
+run_volumes "$now" "${seed_env[@]}" SEED_FILE="$(head -n 1 <<<"$packs")" seed 2026-12-24 || { show; grep -q 'pin-roots=false is not supported' "$scratch/run.log" && fail "Filebase refuses pin-roots=false: the import must pin its roots"; fail "seeding one pack failed"; }
 grep -q 'holds every pack asked for' "$scratch/run.log" || { show; fail "a one-pack seed must say what it covered"; }
 [ "$(imports)" = "$((before + 1))" ] || fail "a one-pack seed must send exactly that pack"
+unlisted="$(sed -n 2p <<<"$packs")"
+touch "$provider/knobs/import-unlisted"
+run_volumes "$now" "${seed_env[@]}" IPFS_PIN_TIMEOUT_S=1 SEED_FILE="$unlisted" seed 2026-12-24 || { show; fail "an import the service does not list must fall back to a named pin"; }
+rm "$provider/knobs/import-unlisted"
+grep -q 'lists no pin for the import' "$scratch/run.log" || { show; fail "an unlisted import pin must be reported"; }
+grep -qx "psa pin flightbag-airac-dtpp-volumes-2026-12-24/$unlisted $(jq -r '.cid' "$upc/$unlisted.cid.json")" "$provider/log" \
+    || { cat "$provider/log" >&2; fail "an unlisted import must get a named pin"; }
 run_volumes "$now" "${seed_env[@]}" seed 2026-12-24 || { show; fail "seeding failed"; }
 grep -q 'the pinning service holds every pack' "$scratch/run.log" || { show; fail "the seed must confirm every pack"; }
-grep -q 'IPFS: pinned .* as {"requestid":' "$scratch/run.log" || { show; fail "the seed must log the pin the service shows"; }
 while IFS= read -r pack; do
     cid="$(jq -r '.cid' "$upc/$pack.cid.json")"
     grep -qx "rpc import $cid" "$provider/log" || { cat "$provider/log" >&2; fail "$pack must arrive as a CAR whose root is its listed CID"; }
-    curl -fsS -H "Authorization: Bearer test-token" "$psa/pins?cid=$cid&status=pinned" | jq -e '.count == 1' >/dev/null \
-        || fail "$pack must be pinned exactly once"
+    curl -fsS -H "Authorization: Bearer test-token" "$psa/pins?cid=$cid&status=pinned" \
+        | jq -e --arg n "flightbag-airac-dtpp-volumes-2026-12-24/$pack" '.count == 1 and .results[0].pin.name == $n' >/dev/null \
+        || fail "$pack must be pinned exactly once, under its own name, so retention can remove it"
+    [ "$pack" = "$unlisted" ] || grep -qx "psa replace $cid $cid -> flightbag-airac-dtpp-volumes-2026-12-24/$pack $cid" "$provider/log" \
+        || { cat "$provider/log" >&2; fail "$pack's import pin must be renamed, not joined by a second pin"; }
 done <<<"$packs"
 grep -q '^kubo \|origins' "$provider/log" && { cat "$provider/log" >&2; fail "the seed must not serve the packs from a node"; }
-[ "$(grep -c 'psa unpin' "$provider/log")" = 1 ] || { cat "$provider/log" >&2; fail "exactly one expired pin of this command must go"; }
+# Pins of 2026-12-24 left unfinished by the stuck-pin run above are dropped before their import.
+[ "$(grep 'psa unpin' "$provider/log" | grep -vc ' flightbag-airac-dtpp-volumes-2026-12-24/')" = 1 ] \
+    || { cat "$provider/log" >&2; fail "exactly one expired pin of this command must go"; }
+grep -q 'dropping the unfinished pin' "$scratch/run.log" || { show; fail "a pin left queued by an earlier run must be dropped before the import"; }
 grep -q 'psa unpin flightbag-airac-dtpp-volumes-2026-10-29 ' "$provider/log" || { cat "$provider/log" >&2; fail "the expired seed pin must go"; }
 
 before="$(imports)"
