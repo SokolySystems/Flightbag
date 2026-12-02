@@ -11,6 +11,8 @@ use world_core::GeodeticPosition;
 
 use crate::mvt::TilePolygon;
 
+mod degenerate;
+
 /// Standard MVT tile coordinate extent (`4096`).
 pub const TILE_EXTENT: f64 = 4_096.0;
 
@@ -162,7 +164,7 @@ pub fn clip_polygons_to_tile(
     }
 
     if subj_shapes.is_empty() {
-        return (Vec::new(), boundary_lines);
+        return (Vec::new(), degenerate::clean_lines(boundary_lines));
     }
 
     let clipped = FloatOverlay::with_subj_and_clip(&subj_shapes, &clip_rect)
@@ -173,13 +175,13 @@ pub fn clip_polygons_to_tile(
         let Some((ext_f, holes_f)) = shape.split_first() else {
             continue;
         };
-        let exterior = quantize_ring(ext_f);
+        let exterior = degenerate::clean_ring(quantize_ring(ext_f));
         if exterior.len() < 3 {
             continue;
         }
         let interiors = holes_f
             .iter()
-            .map(|h| quantize_ring(h))
+            .map(|h| degenerate::clean_ring(quantize_ring(h)))
             .filter(|h| h.len() >= 3)
             .collect();
         tile_polys.push(TilePolygon {
@@ -188,7 +190,7 @@ pub fn clip_polygons_to_tile(
         });
     }
 
-    (tile_polys, boundary_lines)
+    (tile_polys, degenerate::clean_lines(boundary_lines))
 }
 
 /// Clips only those boundary segments of `polys` whose Mercator midpoints lie within `tol_merc`
@@ -230,7 +232,7 @@ pub fn clip_perimeter_lines_to_tile(
             );
         }
     }
-    out_lines
+    degenerate::clean_lines(out_lines)
 }
 
 fn clip_merc_ring_filtered(
