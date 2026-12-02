@@ -34,8 +34,28 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Builds the CLI with the third-party toolchain and cache actions, in a job that holds no
+  # secret: the publish job holds the IPFS tokens, so it runs only GitHub's own actions
+  # (`scripts/check-workflow-actions.sh`).
+  build:
+    name: Build the flightbag CLI
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build flightbag CLI (release)
+        run: cargo build --locked --release -p flightbag-cli
+      - uses: actions/upload-artifact@v7
+        with:
+          name: flightbag-cli
+          path: target/release/flightbag
+          retention-days: 1
+
   publish:
     name: Build new editions, update Releases, stage Pages
+    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -45,12 +65,14 @@ jobs:
       required_failed: ${{ steps.publish.outputs.required_failed }}
     steps:
       - uses: actions/checkout@v7
-
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Build flightbag CLI (release)
-        run: cargo build --locked --release -p flightbag-cli
+      - uses: actions/download-artifact@v8
+        with:
+          name: flightbag-cli
+          path: ${{ runner.temp }}/bin
+      - name: Hand the CLI to the publisher
+        run: |
+          chmod +x "$RUNNER_TEMP/bin/flightbag"
+          echo "FLIGHTBAG_BIN=$RUNNER_TEMP/bin/flightbag" >>"$GITHUB_ENV"
 
       # A pinning service stores CIDs it fetches from a peer; with no node configured the
       # publisher starts this one for the duration of the run.
