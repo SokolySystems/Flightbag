@@ -85,6 +85,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     environment: ipns-publish
+    # Uploads `<artifact>.pinned.json`, without which the publisher does not list the product.
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - name: Install Kubo

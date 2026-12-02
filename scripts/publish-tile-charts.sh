@@ -14,8 +14,10 @@
 #                          did not change edition meanwhile, uploads the PMTiles and `.sha256`,
 #                          then its manifest and `.cid.json`, which make the publisher list it
 #   seed <product>/<date>  pushes the PMTiles on the Release to the pinning service as a CAR
-#                          and pins it there, unless the service already holds it, then drops
-#                          this product's pins of expired editions there
+#                          and pins it there, unless the service already holds it, records the
+#                          pinned CID on the Release (`<artifact>.pinned.json`, which the
+#                          publisher requires before it lists the product), then drops this
+#                          product's pins of expired editions there
 #   alarm                  fails when the edition in force of a product is not on its Release
 #                          ALARM_HOURS after its effective time, naming the service's edition
 #
@@ -64,6 +66,11 @@ in_force() { jq -r --arg g "$(product_cycle_grid "$2")" '.[$g].current.effective
 # Whether airac-<date> carries what makes the publisher list the product: its manifest and the
 # `.cid.json` that gives it an address. The asset list is read whole: `grep -q` closing the pipe
 # early would fail it under pipefail.
+release_has() {
+  local assets
+  assets="$("$GH" release view "airac-$1" --json assets --jq '.assets[].name' 2>/dev/null || true)"
+  grep -qxF -- "$2" <<<"$assets"
+}
 release_lists() {
   local assets
   assets="$("$GH" release view "airac-$2" --json assets --jq '.assets[].name' 2>/dev/null || true)"
@@ -142,6 +149,23 @@ build() {
   rm -rf "$dir"
 }
 
+# Adds `cid` to `<artifact>.pinned.json` on airac-<date>, keeping any CID recorded before, so the
+# publisher lists the product: a storage "ipfs" entry has no other source, and one listed
+# before the service holds it cannot be downloaded.
+record_pinned() {
+  local date="$1" artifact="$2" cid="$3" dir="$4" record="$4/$2.pinned.json"
+  rm -f "$record"
+  if release_has "$date" "$artifact.pinned.json"; then
+    "$GH" release download "airac-$date" -p "$artifact.pinned.json" -D "$dir" --clobber >/dev/null
+    jq -e --arg c "$cid" '.cids | index($c)' "$record" >/dev/null && return 0
+  else
+    jq -n '{schema_version: 1, cids: []}' >"$record"
+  fi
+  jq --arg c "$cid" '.cids += [$c]' "$record" >"$record.new" && mv "$record.new" "$record"
+  "$GH" release upload "airac-$date" "$record" --clobber
+  log "$artifact $date: recorded $cid as pinned"
+}
+
 # The pinning service cannot fetch from a CI runner, which accepts no inbound connection, so
 # the PMTiles are pushed to it. Anything short of `pinned` fails, and the next run sends it again.
 seed() {
@@ -164,10 +188,11 @@ seed() {
   [ "$(sha256_of "$dir/$artifact")" = "$(jq -r '.sha256_hex' "$dir/$artifact.cid.json")" ] \
     || die "$product $date: $artifact does not match $artifact.cid.json"
   ipfs_car_push "$dir/$artifact" "$cid" "$prefix$date/$artifact" || outcome=$?
-  rm -rf "$dir"
   [ "$outcome" -ne 3 ] || die "$product $date: the pinning service refused the token"
   [ "$outcome" -eq 0 ] || die "$product $date: the pinning service does not hold $cid; the next run sends it again"
   log "$product $date: the pinning service holds $cid"
+  record_pinned "$date" "$artifact" "$cid" "$dir"
+  rm -rf "$dir"
 
   # A pin is dropped only once its edition has expired: its date is before the one in force.
   plan="$(plan_at "${NOW_UTC:-}")"

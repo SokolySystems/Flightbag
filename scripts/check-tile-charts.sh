@@ -35,6 +35,8 @@ grep -q 'IPFS_RPC_IMPORT_URL: https://rpc.filebase.io' "$workflow" || fail "the 
 grep -q "EDITIONS: \${{ needs.plan.outputs.seed }}" "$workflow" || fail "the seed must take the plan's seed list, so a listed edition is seeded on every run"
 grep -q "if: \${{ !cancelled() && needs.plan.outputs.seed != '' }}" "$workflow" \
     || fail "the seed must run whenever an edition is listed, not only after a build"
+sed -n '/^  seed:/,/^  [a-z]*:$/p' "$workflow" | grep -q 'contents: write' \
+    || fail "the seed must be able to upload the pinned record the publisher lists by"
 [ "$(wc -l <"$root/scripts/publish-tile-charts.sh")" -le 500 ] || fail "scripts/publish-tile-charts.sh outgrew 500 lines; split it"
 
 # --- 2. Script against fakes ---------------------------------------------------------------
@@ -202,6 +204,7 @@ touch "$provider/knobs/psa-stuck"
 if run_tiles "$now" "${seed_env[@]}" IPFS_PIN_TIMEOUT_S=1 seed ifr_high/2026-10-29; then fail "a seed left queued must fail"; fi
 rm "$provider/knobs/psa-stuck"
 if grep -q 'psa unpin' "$provider/log"; then fail "a failed seed must remove nothing"; fi
+[ -e "$rel/ifr_high.pmtiles.pinned.json" ] && fail "a failed seed must record nothing as pinned"
 
 \cp -f "$rel/ifr_high.pmtiles.cid.json" "$scratch/cid.keep"
 jq '.sha256_hex = "0000"' "$scratch/cid.keep" >"$rel/ifr_high.pmtiles.cid.json"
@@ -215,6 +218,7 @@ curl -fsS -H "Authorization: Bearer test-token" "$psa/pins?cid=$cid&status=pinne
     | jq -e '[.results[].pin.name] | index("flightbag-airac-ifr_high-2026-10-29/ifr_high.pmtiles")' >/dev/null \
     || fail "the PMTiles must be pinned under its product's name"
 grep -q '^kubo \|origins' "$provider/log" && { cat "$provider/log" >&2; fail "the seed must not serve the PMTiles from a node"; }
+expect_json "$rel/ifr_high.pmtiles.pinned.json" ".cids == [\"$cid\"]" "the seed must record the pinned CID on the Release"
 [ "$(grep -c 'psa unpin' "$provider/log")" = 1 ] || { cat "$provider/log" >&2; fail "exactly one expired pin of this product must go"; }
 grep -q 'psa unpin flightbag-airac-ifr_high-2026-09-03 ' "$provider/log" || { cat "$provider/log" >&2; fail "the product's expired pin must go"; }
 
@@ -222,6 +226,16 @@ grep -q 'psa unpin flightbag-airac-ifr_high-2026-09-03 ' "$provider/log" || { ca
 before="$(imports)"
 run_tiles "$now" "${seed_env[@]}" seed ifr_high/2026-10-29 || { show; fail "reseeding failed"; }
 [ "$(imports)" = "$before" ] || fail "an edition the service holds must not be sent again"
+expect_json "$rel/ifr_high.pmtiles.pinned.json" ".cids == [\"$cid\"]" "a reseed must not duplicate the recorded CID"
+# A CID recorded earlier (an earlier upload of the edition) is kept, and a held edition with no
+# record yet gets one without any transfer.
+jq '.cids = ["bafy-earlier"]' "$rel/ifr_high.pmtiles.pinned.json" >"$scratch/p" && \cp -f "$scratch/p" "$rel/ifr_high.pmtiles.pinned.json"
+run_tiles "$now" "${seed_env[@]}" seed ifr_high/2026-10-29 || { show; fail "reseeding failed"; }
+expect_json "$rel/ifr_high.pmtiles.pinned.json" ".cids == [\"bafy-earlier\", \"$cid\"]" "recorded CIDs are only ever added"
+rm "$rel/ifr_high.pmtiles.pinned.json"
+run_tiles "$now" "${seed_env[@]}" seed ifr_high/2026-10-29 || { show; fail "reseeding a held edition failed"; }
+[ "$(imports)" = "$before" ] || fail "recording a held edition must not send it again"
+[ -f "$rel/ifr_high.pmtiles.pinned.json" ] || fail "a held edition must get its record"
 run_tiles "$now" "${seed_env[@]}" seed ifr_low/2026-10-29 || { show; fail "seeding an unlisted edition must be a no-op"; }
 grep -q 'nothing to seed' "$scratch/run.log" || { show; fail "an unlisted edition has nothing to seed"; }
 
