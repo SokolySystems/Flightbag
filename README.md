@@ -140,6 +140,16 @@ IPFS_KUBO_RPC_URL=http://127.0.0.1:5001 IPFS_GATEWAY_URL=https://gateway.example
   REPO_SLUG=luofang34/Flightbag RELEASE_UPLOAD=true scripts/ipfs-pin.sh dist/cycles/2026-10-29
 ```
 
+Offline terrain is copied byte for byte from the Mapterhorn planet (Terrarium-encoded lossless
+WebP, 512 px tiles; elevation in metres is `R*256 + G + B/256 - 32768`): one global pack
+`dem-world.pmtiles` (z0–z7, authority `world_terrain_dem`) and one pack per fixed region
+`dem-<slug>.pmtiles` (z8–z10, authority `world_terrain_dem_region`; a slug names the zoom-3 or
+zoom-4 tile the pack covers). The terrain workflow (`.github/workflows/terrain.yml`,
+`scripts/publish-terrain.sh`) puts each upstream posting on its own Release `terrain-<date>`,
+resumably pack by pack, and serves every pack to Filebase; the rolling manifest lists the newest
+edition only once every pack is pinned, with each entry's tile format, encoding and the
+attribution the upstream requires.
+
 ## Viewing 3D Airspace in `maplibre-rs`
 
 ```bash

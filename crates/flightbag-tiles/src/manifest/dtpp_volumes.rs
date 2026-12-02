@@ -65,6 +65,7 @@ pub(super) fn read_dtpp_volume_entries(
             bounds: volume.dtpp_binary.bounds,
             title: Some(volume.title),
             states: volume.states,
+            terrain: None,
         });
     }
     Ok(entries)

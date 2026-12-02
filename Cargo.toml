@@ -19,6 +19,7 @@ repository = "https://github.com/luofang34/Flightbag"
 flightbag-core = { path = "crates/flightbag-core" }
 flightbag-nasr = { path = "crates/flightbag-nasr" }
 flightbag-tiles = { path = "crates/flightbag-tiles" }
+flate2 = "1.1"
 i_overlay = "4.5"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 pmtiles = { version = "0.19", default-features = false, features = ["write"] }

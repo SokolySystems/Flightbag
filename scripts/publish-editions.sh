@@ -55,6 +55,8 @@ source "$ROOT/scripts/ipfs-pin.sh"
 source "$ROOT/scripts/chart-sets.sh"
 # shellcheck source=scripts/dtpp-volumes.sh
 source "$ROOT/scripts/dtpp-volumes.sh"
+# shellcheck source=scripts/terrain.sh
+source "$ROOT/scripts/terrain.sh"
 
 # --- Reporting -----------------------------------------------------------------------------
 REQUIRED_FAILED=false
@@ -432,13 +434,14 @@ main() {
   done
 
   collect_published_manifests "$plan"
+  collect_terrain "$WORK/terrain"
   pin_collected_cycles
   [ -z "$IPFS_GATEWAY_URL" ] || ipfs_args+=(--ipfs-gateway "$IPFS_GATEWAY_URL")
   # Names of the per-authority manifests that `scripts/ipns-publish.sh` keeps current.
   [ ! -f "$ROOT/ipns-names.json" ] || ipfs_args+=(--ipns-names "$ROOT/ipns-names.json")
   "$BIN" manifest --cycles-dir "$WORK/cycles" \
     --url-template "https://github.com/${REPO_SLUG}/releases/download/airac-{date}/{file}" \
-    ${ipfs_args[@]+"${ipfs_args[@]}"} --out "$WORK/manifest.json" >/dev/null
+    ${ipfs_args[@]+"${ipfs_args[@]}"} --terrain-dir "$WORK/terrain" --out "$WORK/manifest.json" >/dev/null
   "$BIN" index --manifest "$WORK/manifest.json" --now "$now" \
     --site-max-bytes "$SITE_MAX_FILE_BYTES" --out "$WORK/cycles.json" >/dev/null
 

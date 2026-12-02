@@ -283,6 +283,7 @@ dependencies = [
 name = "flightbag-tiles"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "flightbag-core",
  "flightbag-nasr",
  "i_overlay",

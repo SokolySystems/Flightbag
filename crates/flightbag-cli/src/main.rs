@@ -6,6 +6,7 @@ mod chartset;
 mod dtpp_volumes;
 mod index;
 mod ipfs;
+mod terrain;
 
 use std::fs;
 use std::io::Read;
@@ -37,9 +38,10 @@ use flightbag_nasr::waypoints::{
 };
 use flightbag_nasr::{GeoBbox, NasrAirspaceCounts, compile_nasr_airspace_zip};
 use flightbag_tiles::{
-    IpfsOptions, RollingManifest, build_airspace_pmtiles, build_raster_chart_pmtiles,
-    build_rolling_manifest, select_active_entry, write_chart_manifest, write_cycle_manifest,
-    write_local_vfr_sectional_style, write_local_vfr_style,
+    IpfsOptions, RollingManifest, add_terrain_entries, build_airspace_pmtiles,
+    build_raster_chart_pmtiles, build_rolling_manifest, select_active_entry, write_chart_manifest,
+    write_cycle_manifest, write_local_vfr_sectional_style, write_local_vfr_style,
+    write_rolling_manifest,
 };
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -61,7 +63,9 @@ Usage:
   flightbag build-dtpp --out-dir <DIR> [--cycle <current|upcoming|YYYY-MM-DD>] [--cache-dir <DIR>] [--metafile-path <FILE>] [--airports <CSV>] [--threads <N>] [--skip-qa-floors]
   flightbag build-charts --out-dir <DIR> [--series <vfr-all|vfr-sectional|vfr-terminal|ifr-low|ifr-high|all>] [--cycle <current|upcoming|YYYY-MM-DD>] [--cache-dir <DIR>] [--bbox <min_lon,min_lat,max_lon,max_lat>] [--max-zoom <Z>] [--threads <N>]
   flightbag chart-set --catalogue <FILE> --cycle <YYYY-MM-DD> --authority <SLUG> --file-prefix <PREFIX> --upstream-url <URL> --upstream-sha256 <HEX> --out-dir <CYCLE_DIR>
-  flightbag manifest --cycles-dir <DIR> --url-template <TEMPLATE> --out <FILE> [--ipfs-gateway <URL>] [--ipfs-only <FILE>]... [--ipns-names <FILE>]
+  flightbag manifest --cycles-dir <DIR> --url-template <TEMPLATE> --out <FILE> [--ipfs-gateway <URL>] [--ipfs-only <FILE>]... [--ipns-names <FILE>] [--terrain-dir <DIR>]
+  flightbag terrain-plan --source <URL_OR_FILE>
+  flightbag terrain-build --source <URL_OR_FILE> --etag <ETAG> --pack <SLUG> --url-base <URL> --out-dir <DIR> [--max-bytes <N>]
   flightbag ipfs-cid [--write] <FILE>...
   flightbag ipfs-dir --cycle-dir <DIR> [--block-out <FILE>]
   flightbag index --manifest <FILE> --out <FILE> [--now <YYYY-MM-DDTHH:MM:SSZ>] [--site-max-bytes <N>]
@@ -79,6 +83,8 @@ enum Command {
     Index(index::IndexArgs),
     IpfsCid(ipfs::IpfsCidArgs),
     IpfsDir(ipfs::IpfsDirArgs),
+    TerrainPlan(terrain::TerrainArgs),
+    TerrainBuild(terrain::TerrainArgs),
     ProbeNasr {
         cycle: String,
     },
@@ -141,6 +147,7 @@ enum Command {
         url_template: String,
         ipfs: IpfsOptions,
         out_path: PathBuf,
+        terrain_dir: Option<PathBuf>,
     },
     Sync {
         manifest_source: String,
@@ -177,6 +184,8 @@ enum CliError {
     Json(String),
     #[error("content identifier failed: {0}")]
     Ipfs(String),
+    #[error(transparent)]
+    Terrain(#[from] flightbag_tiles::terrain::TerrainError),
 }
 
 fn main() -> ExitCode {
@@ -207,6 +216,8 @@ fn run() -> Result<(), CliError> {
         Command::Index(args) => index::run_index(&args, now_utc()),
         Command::IpfsCid(args) => ipfs::run_ipfs_cid(&args),
         Command::IpfsDir(args) => ipfs::run_ipfs_dir(&args),
+        Command::TerrainPlan(args) => terrain::run_terrain_plan(&args),
+        Command::TerrainBuild(args) => terrain::run_terrain_build(&args),
         Command::ProbeNasr { cycle } => run_probe_nasr(&cycle),
         Command::ProbeWaypoints { cycle } => run_probe_waypoints(&cycle),
         Command::ProbeCifp { cycle } => run_probe_cifp(&cycle),
@@ -294,8 +305,14 @@ fn run() -> Result<(), CliError> {
             url_template,
             ipfs,
             out_path,
+            terrain_dir,
         } => {
-            let manifest = build_rolling_manifest(&cycles_dir, &url_template, &ipfs, &out_path)?;
+            let mut manifest =
+                build_rolling_manifest(&cycles_dir, &url_template, &ipfs, &out_path)?;
+            if let Some(dir) = terrain_dir {
+                add_terrain_entries(&mut manifest, &dir)?;
+                write_rolling_manifest(&manifest, &out_path)?;
+            }
             let text = serde_json::to_string_pretty(&manifest)
                 .map_err(|e| CliError::Json(e.to_string()))?;
             println!("{text}");
@@ -969,6 +986,8 @@ fn parse_args(args: &[String]) -> Result<Command, CliError> {
         "index" => index::parse_index_cmd(args),
         "ipfs-cid" => ipfs::parse_ipfs_cid(args),
         "ipfs-dir" => ipfs::parse_ipfs_dir(args),
+        "terrain-plan" => terrain::parse_terrain(args, false),
+        "terrain-build" => terrain::parse_terrain(args, true),
         "probe-nasr" => parse_probe_nasr(args),
         "probe-waypoints" => parse_probe_waypoints(args),
         "probe-cifp" => parse_probe_cifp(args),
@@ -1499,6 +1518,7 @@ fn parse_manifest_cmd(args: &[String]) -> Result<Command, CliError> {
     let mut url_template: Option<String> = None;
     let mut out_path: Option<PathBuf> = None;
     let mut ipfs = IpfsOptions::default();
+    let mut terrain_dir: Option<PathBuf> = None;
     let mut idx = 1_usize;
     while let Some(flag) = args.get(idx).map(String::as_str) {
         match flag {
@@ -1525,6 +1545,13 @@ fn parse_manifest_cmd(args: &[String]) -> Result<Command, CliError> {
                     .get(idx + 1)
                     .ok_or_else(|| CliError::Usage("missing value for --ipfs-only".into()))?;
                 ipfs.ipfs_only_files.push(val.clone());
+                idx += 2;
+            }
+            "--terrain-dir" => {
+                let val = args
+                    .get(idx + 1)
+                    .ok_or_else(|| CliError::Usage("missing value for --terrain-dir".into()))?;
+                terrain_dir = Some(PathBuf::from(val));
                 idx += 2;
             }
             "--cycles-dir" => {
@@ -1562,6 +1589,7 @@ fn parse_manifest_cmd(args: &[String]) -> Result<Command, CliError> {
             .ok_or_else(|| CliError::Usage("--url-template <TEMPLATE> is required".into()))?,
         ipfs,
         out_path: out_path.ok_or_else(|| CliError::Usage("--out <FILE> is required".into()))?,
+        terrain_dir,
     })
 }
 
@@ -1897,6 +1925,7 @@ mod tests {
                     ..IpfsOptions::default()
                 },
                 out_path: PathBuf::from("dist/manifest.json"),
+                terrain_dir: None,
             })
         );
     }
