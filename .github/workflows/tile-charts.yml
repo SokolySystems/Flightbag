@@ -1,0 +1,146 @@
+# Publishes the tile-service chart products (TAC, IFR Enroute Low and High) from the FAA chart
+# tile service once it carries the edition in force: harvests it into PMTiles, uploads it to the
+# edition's `airac-<date>` Release, has a throwaway node serve it to Filebase, and starts the
+# edition publisher so the rolling manifest, and from it the product IPNS names, list it. Every
+# step is `scripts/publish-tile-charts.sh`, idempotent; a run with nothing to build ends after
+# the plan job.
+
+name: Publish Flightbag Tile Charts
+
+on:
+  schedule:
+    # The service moves to a new edition a day or two after its effective time, on no fixed hour.
+    - cron: "37 */3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Its own group: a harvest takes long and must never hold back the cutover runs of
+# airac-pages.yml or a chart-set build. Runs queue so two never upload the same edition at once.
+concurrency:
+  group: "flightbag-tile-charts"
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Find editions the tile service carries
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      editions: ${{ steps.pending.outputs.editions }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build flightbag CLI (release)
+        run: cargo build --locked --release -p flightbag-cli
+      - name: List editions to build
+        id: pending
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./scripts/publish-tile-charts.sh pending
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flightbag-cli
+          path: target/release/flightbag
+          retention-days: 1
+
+  build:
+    name: Harvest and upload
+    needs: plan
+    if: needs.plan.outputs.editions != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: flightbag-cli
+          path: ${{ runner.temp }}/bin
+      - name: Harvest, check and upload
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EDITIONS: ${{ needs.plan.outputs.editions }}
+        run: |
+          chmod +x "$RUNNER_TEMP/bin/flightbag"
+          export FLIGHTBAG_BIN="$RUNNER_TEMP/bin/flightbag" WORK_DIR="$RUNNER_TEMP/work"
+          # A failed product does not stop the next, and still turns the job red.
+          failed=0
+          for edition in $EDITIONS; do
+            ./scripts/publish-tile-charts.sh build "$edition" || failed=$((failed + 1))
+          done
+          [ "$failed" -eq 0 ]
+
+  # Filebase fetches by CID from a peer, and only the Release holds the bytes of an edition
+  # built here. The `ipns-publish` environment holds the Filebase token and admits `main` alone.
+  seed:
+    name: Serve the charts to Filebase
+    needs: [plan, build]
+    if: ${{ !cancelled() && needs.build.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    environment: ipns-publish
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Kubo
+        run: ./scripts/install-kubo.sh "$RUNNER_TEMP/kubo" >>"$GITHUB_PATH"
+      - uses: actions/download-artifact@v4
+        with:
+          name: flightbag-cli
+          path: ${{ runner.temp }}/bin
+      - name: Seed the pinning service
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EDITIONS: ${{ needs.plan.outputs.editions }}
+          IPFS_PIN_SERVICE_URL: https://api.filebase.io/v1/ipfs
+          IPFS_PIN_SERVICE_TOKEN: ${{ secrets.FILEBASE_API_TOKEN }}
+          # A product is up to gigabytes; the service fetches it from this runner through NAT.
+          IPFS_PIN_TIMEOUT_S: "5400"
+          IPFS_RUN_BUDGET_S: "7200"
+        run: |
+          chmod +x "$RUNNER_TEMP/bin/flightbag"
+          export FLIGHTBAG_BIN="$RUNNER_TEMP/bin/flightbag" WORK_DIR="$RUNNER_TEMP/work"
+          failed=0
+          for edition in $EDITIONS; do
+            ./scripts/publish-tile-charts.sh seed "$edition" || failed=$((failed + 1))
+          done
+          [ "$failed" -eq 0 ]
+
+  # GITHUB_TOKEN may start a workflow_dispatch run, so the publisher lists the new editions now
+  # instead of at its next scheduled run.
+  notify:
+    name: Start the edition publisher
+    needs: [build, seed]
+    if: ${{ !cancelled() && needs.build.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run airac-pages.yml --ref "${{ github.event.repository.default_branch }}" -R "$GITHUB_REPOSITORY"
+
+  # Red whenever the edition in force is still missing three days after its effective time,
+  # naming whether the tile service lags or the build fails.
+  alarm:
+    name: Tile-chart editions on time
+    needs: [plan, build]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: flightbag-cli
+          path: ${{ runner.temp }}/bin
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ALARM_HOURS: "72"
+        run: |
+          chmod +x "$RUNNER_TEMP/bin/flightbag"
+          FLIGHTBAG_BIN="$RUNNER_TEMP/bin/flightbag" ./scripts/publish-tile-charts.sh alarm
