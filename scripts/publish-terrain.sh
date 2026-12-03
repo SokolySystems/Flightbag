@@ -3,6 +3,10 @@
 # Every command is idempotent and resumable; a pack is copied, uploaded and pinned on its own,
 # so a run that ends early loses at most the pack it was working on:
 #
+#   posted           prints `seed=<date>` of the upstream's current posting and `pinned=true`
+#                    when its edition is pinned in full, `pinned=false` otherwise (to
+#                    $GITHUB_OUTPUT too); needs no CLI, so a daily run with nothing to do
+#                    builds none
 #   pending          prints `edition=<date>` (to $GITHUB_OUTPUT too) when the upstream's
 #                    current posting is not yet pinned in full, `edition=` otherwise,
 #                    `seed=<date>` of that posting either way, and `shards=[0,…]`, the
@@ -92,6 +96,34 @@ plan_upstream() {
   mkdir -p "$WORK"
   "$BIN" terrain-plan --source "$SOURCE" >"$WORK/plan.json" || die "terrain: planning from $SOURCE failed"
   jq -r '.edition' "$WORK/plan.json"
+}
+
+# The day of the upstream's current posting, as `flightbag terrain-plan` names the edition: the
+# UTC date of its Last-Modified (of its modification time for a local file).
+posting_date() {
+  local modified
+  case "$SOURCE" in
+    http://* | https://*)
+      modified="$(curl -fsSIL --max-time 60 "$SOURCE" | tr -d '\r' \
+        | awk -F': ' 'tolower($1) == "last-modified" { v = $2 } END { print v }')" \
+        || die "terrain: $SOURCE is unreachable"
+      [ -n "$modified" ] || die "terrain: $SOURCE sends no Last-Modified"
+      jq -Rr 'strptime("%a, %d %b %Y %H:%M:%S GMT") | strftime("%Y-%m-%d")' <<<"$modified" \
+        || die "terrain: Last-Modified '$modified' of $SOURCE is not an HTTP date"
+      ;;
+    *) date -u -r "$SOURCE" +%F ;;
+  esac
+}
+
+posted() {
+  local date pinned=false
+  date="$(posting_date)"
+  if has_line "$(assets_of "$date")" "$TERRAIN_PINNED_MARKER"; then
+    log "terrain $date: complete and pinned"
+    pinned=true
+  fi
+  printf 'seed=%s\npinned=%s\n' "$date" "$pinned"
+  [ -z "${GITHUB_OUTPUT:-}" ] || printf 'seed=%s\npinned=%s\n' "$date" "$pinned" >>"$GITHUB_OUTPUT"
 }
 
 # The plan `pending` wrote (TERRAIN_PLAN), or a fresh one; prints its date either way.
@@ -330,7 +362,7 @@ unpin_superseded() {
 
 alarm() {
   local edition now due
-  edition="$(plan_upstream)"
+  edition="$(posting_date)"
   now="$(jq -n --arg t "${NOW_UTC:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" '$t | fromdateiso8601')"
   due="$(jq -n --arg d "$edition" --argjson days "${ALARM_DAYS:-14}" '($d + "T00:00:00Z" | fromdateiso8601) + $days * 86400')"
   if has_line "$(assets_of "$edition")" "$TERRAIN_PINNED_MARKER"; then
@@ -344,6 +376,7 @@ alarm() {
 }
 
 case "${1:-}" in
+  posted) posted ;;
   pending) pending ;;
   build) build "${2:?usage: publish-terrain.sh build <date>}" ;;
   open)
@@ -355,5 +388,5 @@ case "${1:-}" in
   seed) seed "${2:?usage: publish-terrain.sh seed <date>}" ;;
   finish-seed) finish_seed "${2:?usage: publish-terrain.sh finish-seed <date>}" ;;
   alarm) alarm ;;
-  *) die "usage: publish-terrain.sh pending | open <date> | build <date> | finish-build <date> | seed <date> | finish-seed <date> | alarm" ;;
+  *) die "usage: publish-terrain.sh posted | pending | open <date> | build <date> | finish-build <date> | seed <date> | finish-seed <date> | alarm" ;;
 esac
