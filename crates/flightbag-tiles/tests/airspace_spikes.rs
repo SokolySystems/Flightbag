@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 use flightbag_core::AirspacePolygon;
 use flightbag_nasr::boolean2d::{normalize_raw_rings, polygons_area_deg2};
 use flightbag_tiles::clip::{
-    clip_perimeter_lines_to_tile, clip_polygons_to_tile, covered_tiles, project_polygon,
+    boundary_chains, clip_chains_to_tile, clip_filtered_chains_to_tile, clip_polygons_to_tile,
+    covered_tiles, project_polygon,
 };
 use world_core::GeodeticPosition;
 
@@ -80,7 +81,8 @@ fn polygon_spikes(polys: &[AirspacePolygon]) -> usize {
 }
 
 #[cfg(test)]
-/// Every z10 tile the polygons touch, as tile-unit polygons and boundary lines.
+/// Every z10 tile the polygons touch, as tile-unit polygons and boundary lines: the spikes in
+/// them, and how many polygons and lines there are. A sliver with no width draws no line.
 fn tile_all(polys: &[AirspacePolygon]) -> (usize, usize) {
     let projected: Vec<_> = polys.iter().filter_map(project_polygon).collect();
     let (mut spikes, mut lines) = (0, 0);
@@ -92,8 +94,11 @@ fn tile_all(polys: &[AirspacePolygon]) -> (usize, usize) {
         for tx in x0..=x1 {
             for ty in y0..=y1 {
                 let one = std::slice::from_ref(p);
-                let (tile_polys, tile_lines) = clip_polygons_to_tile(one, 10, tx, ty);
-                let perimeter = clip_perimeter_lines_to_tile(one, one, 2.5e-6, 10, tx, ty);
+                let chains = boundary_chains(one);
+                let tile_polys = clip_polygons_to_tile(one, 10, tx, ty);
+                let tile_lines = clip_chains_to_tile(&chains, 10, tx, ty);
+                let perimeter = clip_filtered_chains_to_tile(&chains, &chains, 2.5e-6, 10, tx, ty);
+                lines += tile_polys.len();
                 for poly in &tile_polys {
                     spikes += tile_spikes(&poly.exterior, true);
                     spikes += poly
