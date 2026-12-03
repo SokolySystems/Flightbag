@@ -13,8 +13,10 @@
 # Environment:
 #   IPNS_KEY_<AUTHORITY>  the keys (see `scripts/ipns-import-keys.sh`)
 #   IPNS_CI_PUBLISH       true signs and broadcasts; anything else only checks the keys
-#   IPFS_PIN_SERVICE_URL, IPFS_PIN_SERVICE_TOKEN  when the token is set, the pinning service
-#                         is kept holding what the names point at (`scripts/ipns-pin-service.sh`)
+#   IPFS_PIN_SERVICE_URL, IPFS_PIN_SERVICE_TOKEN  when the token is set, every signed product
+#                         manifest is pushed to the pinning service (`scripts/ipns-push-manifests.sh`),
+#                         and it is kept holding what the names point at (`scripts/ipns-pin-service.sh`)
+#   IPFS_RPC_IMPORT_URL   the service's RPC root for those pushes (`scripts/ipfs-car.sh`)
 #   GH_TOKEN, GITHUB_REPOSITORY  Release upload
 #   MANIFEST_URL          rolling manifest (default: this repository's flightbag-manifest)
 #   IPFS_BIN              Kubo binary (default ipfs)
@@ -69,5 +71,10 @@ gh release upload "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --clobber "$IPNS_EXPORT
 log "IPNS: signed $(jq 'length' "$IPNS_EXPORT_DIR/names.json") names; records on Release $RELEASE_TAG"
 
 if [ -n "${IPFS_PIN_SERVICE_TOKEN:-}" ]; then
+  # Before the pin requests: those name only this node as a source, which the service cannot
+  # reach, so without the CARs a new manifest would wait for another node to serve it.
+  pushed=0
+  "$ROOT/scripts/ipns-push-manifests.sh" "$IPNS_EXPORT_DIR" "$IPNS_STATE_DIR" || pushed=$?
   "$ROOT/scripts/ipns-pin-service.sh" "${IPNS_NAMES_FILE:-$ROOT/ipns-names.json}" "$IPNS_STATE_DIR"
+  [ "$pushed" -eq 0 ] || { echo "error: a signed product manifest is not held by the pinning service" >&2; exit 1; }
 fi
