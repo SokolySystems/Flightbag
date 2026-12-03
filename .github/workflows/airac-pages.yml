@@ -20,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       force_rebuild:
-        description: "Rebuild the current and upcoming editions even if their Releases are complete"
+        description: "Rebuild the current and upcoming editions; a published one is replaced only if its upstream input changed"
         required: false
         type: boolean
         default: false

@@ -59,7 +59,7 @@ Usage:
   flightbag build-nasr --out-dir <DIR> [--cycle <current|upcoming|YYYY-MM-DD>] [--cache-dir <DIR>] [--zip-path <FILE>] [--bbox <min_lon,min_lat,max_lon,max_lat>] [--skip-qa-floors]
   flightbag build-waypoints --out-dir <DIR> [--cycle <current|upcoming|YYYY-MM-DD>] [--cache-dir <DIR>] [--zip-path <FILE>] [--skip-qa-floors]
   flightbag build-cifp --out-dir <DIR> [--cycle <current|upcoming|YYYY-MM-DD>] [--cache-dir <DIR>] [--zip-path <FILE>] [--bbox <min_lon,min_lat,max_lon,max_lat>] [--skip-qa-floors]
-  flightbag build-dtpp-volumes --cycle <YYYY-MM-DD> --metafile <XML> --out-dir <DIR> [--zip <FILE>]... [--cache-dir <DIR>] [--max-pack-bytes <N>] [--max-fetches <N>] [--skip-qa-floors]
+  flightbag build-dtpp-volumes --cycle <YYYY-MM-DD> --metafile <XML> --out-dir <DIR> [--zip <FILE>]... [--cache-dir <DIR>] [--max-pack-bytes <N>] [--max-fetches <N>] [--nasr-zip <FILE>] [--skip-qa-floors]
   flightbag build-dtpp --out-dir <DIR> [--cycle <current|upcoming|YYYY-MM-DD>] [--cache-dir <DIR>] [--metafile-path <FILE>] [--airports <CSV>] [--threads <N>] [--skip-qa-floors]
   flightbag build-charts --out-dir <DIR> [--series <vfr-all|vfr-sectional|vfr-terminal|ifr-low|ifr-high|all>] [--cycle <current|upcoming|YYYY-MM-DD>] [--cache-dir <DIR>] [--bbox <min_lon,min_lat,max_lon,max_lat>] [--max-zoom <Z>] [--threads <N>]
   flightbag chart-set --catalogue <FILE> --cycle <YYYY-MM-DD> --authority <SLUG> --file-prefix <PREFIX> --upstream-url <URL> --upstream-sha256 <HEX> --out-dir <CYCLE_DIR>

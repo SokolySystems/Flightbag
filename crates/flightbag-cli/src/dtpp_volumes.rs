@@ -2,16 +2,17 @@
 //! `FBDTPP01` file per FAA volume, reading the plates from the FAA's bulk archives.
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use flightbag_nasr::cycles::{CycleSpec, now_utc, resolve_cycle};
 use flightbag_nasr::dtpp::fingerprint_local_dtpp_metafile;
 use flightbag_nasr::dtpp::volumes::{
-    DEFAULT_MAX_VOLUME_PACK_BYTES, DtppPdfSource, DtppVolumeEdition, PdfFallback,
+    AirportPositions, DEFAULT_MAX_VOLUME_PACK_BYTES, DtppPdfSource, DtppVolumeEdition, PdfFallback,
     parse_dtpp_volumes, write_dtpp_volume_packs,
 };
 use flightbag_nasr::fetch::UreqTransport;
+use flightbag_nasr::waypoints::compile_nasr_waypoints_zip;
 
 use crate::{CliError, Command};
 
@@ -42,6 +43,9 @@ pub struct DtppVolumesArgs {
     pub max_fetches: usize,
     /// Skips the national volume and plate floors (fixtures, partial editions).
     pub skip_qa_floors: bool,
+    /// NASR 28-day subscription of the cycle, whose airport positions give each pack its
+    /// `coverage`; without it, or when it cannot be read, packs advertise the national bounds.
+    pub nasr_zip: Option<PathBuf>,
 }
 
 pub fn parse_build_dtpp_volumes(args: &[String]) -> Result<Command, CliError> {
@@ -53,6 +57,7 @@ pub fn parse_build_dtpp_volumes(args: &[String]) -> Result<Command, CliError> {
     let mut max_pack_bytes = DEFAULT_MAX_VOLUME_PACK_BYTES;
     let mut max_fetches = DEFAULT_MAX_FETCHES;
     let mut skip_qa_floors = false;
+    let mut nasr_zip = None;
     let mut rest = args.iter().skip(1);
     while let Some(flag) = rest.next() {
         match flag.as_str() {
@@ -77,6 +82,7 @@ pub fn parse_build_dtpp_volumes(args: &[String]) -> Result<Command, CliError> {
             "--zip" => zips.push(PathBuf::from(value)),
             "--out-dir" => out_dir = Some(PathBuf::from(value)),
             "--cache-dir" => cache_dir = PathBuf::from(value),
+            "--nasr-zip" => nasr_zip = Some(PathBuf::from(value)),
             "--max-pack-bytes" => max_pack_bytes = number(flag)?,
             "--max-fetches" => {
                 max_fetches = usize::try_from(number(flag)?)
@@ -98,6 +104,7 @@ pub fn parse_build_dtpp_volumes(args: &[String]) -> Result<Command, CliError> {
         max_pack_bytes,
         max_fetches,
         skip_qa_floors,
+        nasr_zip,
     }))
 }
 
@@ -134,11 +141,16 @@ pub fn run_build_dtpp_volumes(args: &DtppVolumesArgs) -> Result<(), CliError> {
         retry_pause: Duration::from_secs(5),
     });
     let mut source = DtppPdfSource::open(&args.zips, fallback)?;
+    let airports = args
+        .nasr_zip
+        .as_deref()
+        .and_then(airport_positions_blocking);
     let edition = DtppVolumeEdition {
         cycle: &cycle,
         upstream: &upstream,
         out_dir: &args.out_dir,
         max_pack_bytes: args.max_pack_bytes,
+        airports: airports.as_ref(),
     };
     let written = write_dtpp_volume_packs(volumes, &mut source, &edition)?;
 
@@ -157,10 +169,27 @@ pub fn run_build_dtpp_volumes(args: &DtppVolumesArgs) -> Result<(), CliError> {
             "airports": m.counts.airports,
             "plates": m.counts.plate_records,
             "size_bytes": m.dtpp_binary.size_bytes,
+            "coverage_boxes": m.dtpp_binary.coverage.len(),
         })).collect::<Vec<_>>(),
     });
     let text = serde_json::to_string_pretty(&report).map_err(|e| CliError::Json(e.to_string()))?;
     writeln!(std::io::stdout().lock(), "{text}").map_err(|e| CliError::Json(e.to_string()))
+}
+
+/// Airport positions from the NASR archive at `path`. Coverage only describes the packs, so an
+/// archive that cannot be read is reported and the edition built without it.
+fn airport_positions_blocking(path: &Path) -> Option<AirportPositions> {
+    match compile_nasr_waypoints_zip(path) {
+        Ok(waypoints) => {
+            let positions = AirportPositions::from_waypoints(&waypoints);
+            tracing::info!(path = %path.display(), airports = positions.len(), "airport positions");
+            Some(positions)
+        }
+        Err(err) => {
+            tracing::warn!(path = %path.display(), %err, "no airport positions; packs keep the national bounds");
+            None
+        }
+    }
 }
 
 #[cfg(test)]

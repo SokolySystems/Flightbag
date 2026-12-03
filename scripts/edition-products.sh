@@ -176,3 +176,47 @@ chart_set_encoder_args() {
     *) return 1 ;;
   esac
 }
+
+# The upstream SHA-256 digests a manifest records (`upstream_sha256_hex`, or `sha256_hex` of an
+# `upstream_*` object), sorted and comma-joined; empty when it records none.
+upstream_inputs() {
+  jq -r '[.upstream_sha256_hex // empty,
+    (to_entries[] | select(.key | startswith("upstream_")) | .value | objects | .sha256_hex // empty)]
+    | sort | join(",")' "$1" 2>/dev/null || true
+}
+
+# Decides whether the edition just built in `out` may replace the published one: yes when the
+# Release holds none, or when the upstream input changed (loudly: the CID changes). From the same
+# input it refreshes only the posting marker and returns 1, so the published bytes stay.
+# Arguments: <product> <date> <slot> <out> <fingerprint> <asset list>; uses the caller's `$GH`,
+# `$WORK`, `has_line`, `log`, `warn`, `problem` and `gh_write`.
+may_replace_published() {
+  local product="$1" date="$2" slot="$3" out="$4" fingerprint="$5" assets="$6"
+  local tag="airac-$2" artifact manifest marker published="$WORK/published/$2" before after
+  artifact="$(product_artifact "$product")"
+  manifest="$(product_manifest "$product")"
+  marker="$(product_marker "$product")"
+  has_line "$assets" "$artifact" && has_line "$assets" "$manifest" || return 0
+  mkdir -p "$published"
+  "$GH" release download "$tag" -p "$manifest" -D "$published" --clobber >/dev/null 2>&1 || true
+  before="$(upstream_inputs "$published/$manifest")"
+  after="$(upstream_inputs "$out/$manifest")"
+  if [ -z "$before" ]; then
+    # A manifest without its upstream input cannot be listed, so nothing consumes those bytes.
+    warn "$product $date ($slot): the published $manifest records no upstream input; replacing $artifact"
+    return 0
+  fi
+  if [ -n "$after" ] && [ "$before" != "$after" ]; then
+    warn "$product $date ($slot): upstream input changed ($before -> $after); replacing the published $artifact, its CID changes"
+    return 0
+  fi
+  if [ -z "$after" ]; then
+    warn "$product $date ($slot): the build records no upstream input; keeping the published $artifact"
+  else
+    log "$product $date ($slot): upstream input unchanged; keeping the published $artifact"
+  fi
+  printf '%s\n' "$fingerprint" >"$out/$marker"
+  gh_write release upload "$tag" "$out/$marker" --clobber \
+    || problem "$slot" "$product $date: uploading $marker failed"
+  return 1
+}

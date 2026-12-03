@@ -13,8 +13,8 @@ use flightbag_nasr::boolean2d::{
 };
 
 use crate::clip::{
-    ProjectedPolygon, TILE_EXTENT, clip_perimeter_lines_to_tile, clip_polygons_to_tile,
-    covered_tiles, project_polygon,
+    BoundaryChain, ProjectedPolygon, TILE_EXTENT, boundary_chains, clip_chains_to_tile,
+    clip_filtered_chains_to_tile, clip_polygons_to_tile, covered_tiles, project_polygon,
 };
 use crate::mvt::{AttributeValue, EncodedFeature, FeatureGeometry, MvtLayerInput, encode_tile};
 
@@ -71,7 +71,10 @@ struct PreparedPrimitive<'a> {
     upper_datum: &'static str,
     display_upper_datum: &'static str,
     projected: Vec<ProjectedPolygon>,
-    outer_perimeter_filter: Option<Vec<ProjectedPolygon>>,
+    /// Outline of `projected` less the edges its own rings share.
+    chains: Vec<BoundaryChain>,
+    /// Outline of the region whose edges `chains` may draw; `None` draws all of them.
+    outer_perimeter_filter: Option<Vec<BoundaryChain>>,
     min_mx: f64,
     min_my: f64,
     max_mx: f64,
@@ -107,17 +110,18 @@ pub fn build_mvt_pyramid(volumes: &[AirspaceVolume]) -> BTreeMap<(u8, u32, u32),
             let Some(prim) = primitives.get(p_idx) else {
                 continue;
             };
-            let (tile_polys, mut tile_lines) = clip_polygons_to_tile(&prim.projected, zoom, tx, ty);
-            if let Some(ref outer_filter) = prim.outer_perimeter_filter {
-                tile_lines = clip_perimeter_lines_to_tile(
-                    &prim.projected,
+            let tile_polys = clip_polygons_to_tile(&prim.projected, zoom, tx, ty);
+            let tile_lines = match prim.outer_perimeter_filter {
+                Some(ref outer_filter) => clip_filtered_chains_to_tile(
+                    &prim.chains,
                     outer_filter,
                     PERIMETER_FILTER_TOL_MERC,
                     zoom,
                     tx,
                     ty,
-                );
-            }
+                ),
+                None => clip_chains_to_tile(&prim.chains, zoom, tx, ty),
+            };
             if tile_polys.is_empty() && tile_lines.is_empty() {
                 continue;
             }
@@ -433,8 +437,9 @@ fn push_projected_primitive<'a>(
         lower_datum: spec.lower_datum,
         upper_datum: spec.upper_datum,
         display_upper_datum: spec.display_upper_datum,
+        chains: boundary_chains(&proj),
         projected: proj,
-        outer_perimeter_filter: spec.outer_perimeter_filter,
+        outer_perimeter_filter: spec.outer_perimeter_filter.as_deref().map(boundary_chains),
         min_mx,
         min_my,
         max_mx,

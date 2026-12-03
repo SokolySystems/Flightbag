@@ -33,6 +33,7 @@ fn entry(url: &str, mirror_urls: &[&str]) -> RollingEntry {
         min_zoom: 0,
         max_zoom: 11,
         bounds: [-180.0, -90.0, 180.0, 90.0],
+        coverage: Vec::new(),
         storage: ArtifactStorage::Ipfs,
         ipfs_cid: None,
         mirror_urls: mirror_urls.iter().map(|url| (*url).to_owned()).collect(),

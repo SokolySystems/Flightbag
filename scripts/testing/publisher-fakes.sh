@@ -85,7 +85,8 @@ esac
 FAKE
 
 # Fake upstream: `$FAKE_UPSTREAM/<product>-<date>` holds the posting's Last-Modified (or the
-# word ERROR for an outage); `fail-build-<product>-<date>` makes that build fail. The waypoints
+# word ERROR for an outage), and the archive's bytes unless `<product>-<date>.bytes` holds them;
+# `fail-build-<product>-<date>` makes that build fail. The waypoints
 # probe names the artifact format `$FAKE_WAYPOINTS_FORMAT` (SIMWPT02 when unset, none when
 # empty), as `flightbag probe-waypoints` does. Cycle
 # arithmetic, content identifiers, the rolling manifest and the index come from the real CLI.
@@ -142,7 +143,13 @@ case "$sub" in
         cycle="$("$REAL_FLIGHTBAG" plan --now "${date}T12:00:00Z" | jq '.faa_nasr_28_day.current')"
         record="$(jq -n --arg f "$artifact" --arg s "$sha" --argjson n "$size" \
             '{file: $f, size_bytes: $n, sha256_hex: $s, tile_count: 1, min_zoom: 2, max_zoom: 10, bounds: [-180, -15, 180, 82]}')"
-        upstream_sha="$(printf '%064d' 0)"
+        # The upstream archive is the posting, or `<posting>.bytes` when a re-post keeps its bytes.
+        upstream_sha="$(cat "$posting.bytes" 2>/dev/null || cat "$posting")"
+        if command -v sha256sum >/dev/null 2>&1; then
+            upstream_sha="$(printf '%s' "$upstream_sha" | sha256sum | cut -d' ' -f1)"
+        else
+            upstream_sha="$(printf '%s' "$upstream_sha" | shasum -a 256 | cut -d' ' -f1)"
+        fi
         base="$(jq -n --argjson c "$cycle" '{schema_version: 1, disclaimer: "test", cycle_index: 0,
             airac_code: $c.airac_code, effective_date: $c.effective_date, expires_date: $c.expires_date,
             effective_from_utc: $c.effective_from_utc, effective_until_utc: $c.effective_until_utc}')"
