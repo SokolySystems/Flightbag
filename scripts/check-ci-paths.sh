@@ -11,7 +11,7 @@ fail() {
 affects() { printf '%s\n' "$@" | "$root/scripts/ci-affects-rust.sh"; }
 
 for path in crates/flightbag/src/lib.rs Cargo.toml Cargo.lock clippy.toml styles/airspace_vfr.json \
-  scripts/testing/terrain-tiles/l1.webp .github/workflows/ci.yml some/new/file; do
+  scripts/testing/terrain-tiles/l1.webp scripts/testing/terrain-tiles/make.py .github/workflows/ci.yml some/new/file; do
   affects "$path" || fail "$path must run the Rust gates"
 done
 for path in scripts/publish-terrain.sh scripts/testing/fake_ipfs.py scripts/testing/publisher-fakes.sh \
