@@ -65,6 +65,7 @@ Usage:
   flightbag chart-set --catalogue <FILE> --cycle <YYYY-MM-DD> --authority <SLUG> --file-prefix <PREFIX> --upstream-url <URL> --upstream-sha256 <HEX> --out-dir <CYCLE_DIR>
   flightbag manifest --cycles-dir <DIR> --url-template <TEMPLATE> --out <FILE> [--ipfs-gateway <URL>] [--ipfs-only <FILE>]... [--ipns-names <FILE>] [--terrain-dir <DIR>]
   flightbag terrain-plan --source <URL_OR_FILE>
+  flightbag terrain-seams [--samples <N>] [--min-compared <N>] [--report-only] <PACK_FILE_OR_URL>...
   flightbag terrain-build --source <URL_OR_FILE> --etag <ETAG> --pack <SLUG> --url-base <URL> --out-dir <DIR> [--max-bytes <N>]
   flightbag ipfs-cid [--write] <FILE>...
   flightbag ipfs-dir --cycle-dir <DIR> [--block-out <FILE>]
@@ -85,6 +86,7 @@ enum Command {
     IpfsDir(ipfs::IpfsDirArgs),
     TerrainPlan(terrain::TerrainArgs),
     TerrainBuild(terrain::TerrainArgs),
+    TerrainSeams(terrain::SeamArgs),
     ProbeNasr {
         cycle: String,
     },
@@ -218,6 +220,7 @@ fn run() -> Result<(), CliError> {
         Command::IpfsDir(args) => ipfs::run_ipfs_dir(&args),
         Command::TerrainPlan(args) => terrain::run_terrain_plan(&args),
         Command::TerrainBuild(args) => terrain::run_terrain_build(&args),
+        Command::TerrainSeams(args) => terrain::run_terrain_seams(&args),
         Command::ProbeNasr { cycle } => run_probe_nasr(&cycle),
         Command::ProbeWaypoints { cycle } => run_probe_waypoints(&cycle),
         Command::ProbeCifp { cycle } => run_probe_cifp(&cycle),
@@ -988,6 +991,7 @@ fn parse_args(args: &[String]) -> Result<Command, CliError> {
         "ipfs-dir" => ipfs::parse_ipfs_dir(args),
         "terrain-plan" => terrain::parse_terrain(args, false),
         "terrain-build" => terrain::parse_terrain(args, true),
+        "terrain-seams" => terrain::parse_terrain_seams(args),
         "probe-nasr" => parse_probe_nasr(args),
         "probe-waypoints" => parse_probe_waypoints(args),
         "probe-cifp" => parse_probe_cifp(args),

@@ -18,6 +18,9 @@ use time::format_description::well_known::Rfc2822;
 
 use crate::{CliError, Command};
 
+mod seams;
+pub use seams::{SeamArgs, parse_terrain_seams, run_terrain_seams};
+
 /// Attempts at one range before the read is given up.
 const RANGE_ATTEMPTS: u8 = 4;
 

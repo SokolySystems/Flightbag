@@ -8,6 +8,7 @@ mod fixture;
 mod record;
 mod regions;
 mod sanity;
+mod seams;
 mod source;
 
 use std::path::PathBuf;
@@ -23,6 +24,10 @@ pub use record::{
 };
 pub use regions::{GLOBAL_SLUG, TerrainPack, terrain_pack, terrain_packs, tile_bounds};
 pub use sanity::{ElevationCheck, MAX_ELEVATION_M, MIN_ELEVATION_M, SAMPLE_TILES, TILE_SIZE};
+pub use seams::{
+    EDGE_TOLERANCE_M, ElevationGrid, KNOWN_GAP_LAT, SeamFailure, SeamPack, SeamReport,
+    ZOOM_TOLERANCE_M, check_seams,
+};
 pub use source::{Archive, ArchiveHeader, FileRangeSource, HEADER_BYTES, RangeSource, TileRun};
 
 /// Manifest authority of the global pack.
