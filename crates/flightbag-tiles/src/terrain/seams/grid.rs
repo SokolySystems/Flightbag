@@ -60,6 +60,25 @@ impl ElevationGrid {
         self.metres.iter().all(|&m| m == 0.0)
     }
 
+    /// Whether column `index` (`column`) or row `index` is exactly 0 m: open ocean along an edge,
+    /// which upstream may leave without a neighbour tile.
+    pub fn line_is_zero(&self, index: usize, column: bool) -> bool {
+        (0..self.size).all(|i| {
+            (if column {
+                self.at(index, i)
+            } else {
+                self.at(i, index)
+            }) == 0.0
+        })
+    }
+
+    /// Whether the quarter `(qx, qy)` is exactly 0 m: open ocean, which upstream may leave
+    /// without a child tile.
+    pub fn quarter_is_zero(&self, (qx, qy): (usize, usize)) -> bool {
+        let half = self.size / 2;
+        (0..half).all(|r| (0..half).all(|c| self.at(qx * half + c, qy * half + r) == 0.0))
+    }
+
     /// Full-width rows of exactly 0 m counted inward from the north edge (`from_north`) or the
     /// south edge.
     pub fn zero_rows_from(&self, from_north: bool) -> usize {

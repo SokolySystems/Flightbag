@@ -12,7 +12,7 @@ const SIZE: u32 = 64;
 
 /// Four regional packs of two z8 tiles a side around the antimeridian at the south Mercator
 /// edge, so their seams cross it, two of them reach the polar rows, and the global pack holds
-/// their z7 parents.
+/// their z7 parents; and one pack at the north edge.
 fn packs() -> Vec<TerrainPack> {
     let region = |slug: &str, x, y| TerrainPack {
         slug: slug.to_owned(),
@@ -37,6 +37,8 @@ fn packs() -> Vec<TerrainPack> {
         region("b", 0, 126),
         region("c", 127, 127),
         region("d", 0, 127),
+        // At the north edge, beside no other pack.
+        region("n", 64, 0),
     ]
 }
 
@@ -96,22 +98,25 @@ fn write(test: &str, mutate: &Mutation<'_>) -> (PathBuf, Vec<TerrainPack>) {
             .create(std::fs::File::create(dir.join(pack.file())).unwrap())
             .unwrap();
         let mut tiles = Vec::new();
-        for z in pack.min_zoom..=pack.max_zoom {
-            // The global pack holds only the parents of the regions.
-            let (base_z, bx, by) = if pack.is_global() {
-                (7, 127, 126)
-            } else {
-                (pack.z, pack.x, pack.y)
-            };
-            if z < base_z {
-                continue;
-            }
-            let span = 1u32 << (z - base_z);
-            let width = if pack.is_global() { 2 } else { 1 };
-            for i in 0..span * width {
-                for j in 0..span * width {
-                    let x = (bx * span + i) % (1 << z);
-                    tiles.push((z, x, by * span + j));
+        // The global pack holds only the z7 parents of the regions.
+        let tops = if pack.is_global() {
+            vec![
+                (7, 127, 126),
+                (7, 0, 126),
+                (7, 127, 127),
+                (7, 0, 127),
+                (7, 64, 0),
+            ]
+        } else {
+            vec![(pack.z, pack.x, pack.y)]
+        };
+        for (top_z, tx, ty) in tops {
+            for z in pack.min_zoom.max(top_z)..=pack.max_zoom {
+                let span = 1u32 << (z - top_z);
+                for i in 0..span {
+                    for j in 0..span {
+                        tiles.push((z, tx * span + i, ty * span + j));
+                    }
                 }
             }
         }
@@ -255,4 +260,56 @@ fn zero_rows_are_counted_from_the_named_edge() {
     );
     assert_eq!(gap_rows((8, 0, 255), 512, false), 215);
     assert_eq!(gap_rows((8, 0, 0), 512, true), 215);
+}
+
+/// Latitude of the north edge of z8 tile row `y`.
+fn row_lat(y: f64) -> f64 {
+    (std::f64::consts::PI * (1.0 - 2.0 * y / 256.0))
+        .sinh()
+        .atan()
+        .to_degrees()
+}
+
+#[test]
+fn an_ocean_tile_left_out_beside_a_coast_is_not_a_fault() {
+    // Sea over all of tile 8/0/253 and a few pixels into its neighbours, and upstream leaves
+    // the tile out: the land beside it never reaches the gap.
+    let report = run("coast", &|slug, (z, x, y), _, lon, lat| {
+        if slug == "b" && z == 8 && (x, y) == (0, 253) {
+            return None;
+        }
+        let sea =
+            !(-178.5..179.9).contains(&lon) && lat < row_lat(253.0) + 0.01 && lat > row_lat(254.05);
+        Some(if sea { 0.0 } else { surface(lon, lat) })
+    });
+    assert!(report.failures.is_empty(), "{:#?}", report.failures);
+    assert!(report.skipped >= 2, "{report:#?}");
+}
+
+#[test]
+fn a_tile_left_out_at_the_arctic_edge_is_open_ocean() {
+    // Sea over the northernmost z8 row, whose tiles upstream leaves out.
+    let report = run("arctic", &|slug, (z, _, y), _, lon, lat| {
+        if slug == "n" && u64::from(y) < 1u64 << (z - 8) {
+            return None;
+        }
+        Some(if lat > row_lat(1.0) {
+            0.0
+        } else {
+            surface(lon, lat)
+        })
+    });
+    assert!(report.failures.is_empty(), "{:#?}", report.failures);
+    assert!(report.skipped >= 4, "{report:#?}");
+}
+
+#[test]
+fn a_tile_left_out_at_the_antarctic_edge_fails() {
+    let report = run("antarctic", &|slug, (z, x, y), _, lon, lat| {
+        (!(slug == "c" && (z, x, y) == (8, 255, 255))).then(|| surface(lon, lat))
+    });
+    assert!(
+        failed(&report, "polar 8/255/255", "c lacks its tile"),
+        "{report:#?}"
+    );
 }

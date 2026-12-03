@@ -174,7 +174,11 @@ impl Checker<'_, '_> {
                 }
             }
             (Held::Grid(p, g), Held::Absent(q)) | (Held::Absent(q), Held::Grid(p, g)) => {
-                if g.is_flat_zero() {
+                // The present tile's line along the shared edge: upstream leaves out tiles of
+                // open ocean, so a gap is a fault only where land reaches it.
+                let present_first = matches!(&*hb, Held::Absent(_));
+                let index = if present_first { g.size() - 1 } else { 0 };
+                if g.line_is_zero(index, east) {
                     self.report.skipped += 1;
                 } else {
                     self.fail(seam, format!("{q} lacks the tile next to land in {p}"));
@@ -214,7 +218,9 @@ impl Checker<'_, '_> {
                     self.report.compared += 1;
                 }
             }
-            (Held::Absent(pc), Held::Grid(pp, gp)) if !gp.is_flat_zero() => {
+            (Held::Absent(pc), Held::Grid(pp, gp))
+                if !gp.quarter_is_zero(((x % 2) as usize, (y % 2) as usize)) =>
+            {
                 self.fail(seam, format!("{pc} lacks a tile under land in {pp}"));
             }
             (Held::Grid(pc, gc), Held::Absent(pp)) if !gc.is_flat_zero() => {
@@ -230,8 +236,14 @@ impl Checker<'_, '_> {
         let held = self.tile(tile)?;
         let seam = format!("polar {}", name(tile));
         let Held::Grid(pack, grid) = &*held else {
-            if let Held::Absent(pack) = &*held {
-                self.fail(seam, format!("{pack} lacks its tile at the Mercator edge"));
+            // Upstream leaves out tiles of open ocean, as along the Arctic edge; the south
+            // edge is ice or land all the way round.
+            match &*held {
+                Held::Absent(pack) if !north => {
+                    self.fail(seam, format!("{pack} lacks its tile at the Mercator edge"));
+                }
+                Held::Absent(_) => self.report.skipped += 1,
+                _ => {}
             }
             return Ok(());
         };
