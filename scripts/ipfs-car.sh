@@ -5,6 +5,7 @@
 #   ipfs_car_export <file> <cid> <car>   writes the CAR of `file`, refusing a root other than `cid`
 #   ipfs_car_push <file> <cid> [<name>]  has the service hold `file` as `cid`, under pin `name` if
 #                                        given, else under the name Filebase picks (the bare CID)
+#   ipfs_car_push_car <car> <cid> [<name>]  the same for a CAR already exported, rooted at `cid`
 #
 # Environment:
 #   IPFS_BIN                 Kubo, used offline to build the CAR       (default ipfs)
@@ -106,26 +107,44 @@ ipfs_car_name_pin() {
 # import's pin keeps the name Filebase gives it, the bare CID, for a caller whose retention
 # matches pins by CID.
 ipfs_car_push() {
-  local file="$1" cid="$2" name="${3:-}" car before stale outcome=0
-  if psa_holds "$cid"; then
-    # The names show whose pins hold it, and so whether this command's retention ever drops them.
-    log "IPFS: the pinning service already holds $(basename "$file") ($cid) as $(psa GET "/pins?cid=$cid&status=pinned&limit=1000" | jq -c '[.results[].pin.name]' || echo '?')"
-    return 0
-  fi
+  local file="$1" cid="$2" name="${3:-}" car outcome=0
+  ipfs_car_held "$file" "$cid" && return 0
   car="$(mktemp)"
   ipfs_car_export "$file" "$cid" "$car" || { rm -f "$car"; return 1; }
+  ipfs_car_send "$car" "$cid" "$name" "$(basename "$file")" || outcome=$?
+  rm -f "$car" "$car.response"
+  return "$outcome"
+}
+
+# As `ipfs_car_push`, for a CAR whose root is `cid`; the CAR is left in place.
+ipfs_car_push_car() {
+  local car="$1" cid="$2" name="${3:-}" outcome=0
+  ipfs_car_held "$car" "$cid" && return 0
+  ipfs_car_send "$car" "$cid" "$name" "$(basename "$car")" || outcome=$?
+  rm -f "$car.response"
+  return "$outcome"
+}
+
+# Whether the service already holds `cid`; the names it logs show whose pins hold it, and so
+# whether this caller's retention ever drops them.
+ipfs_car_held() {
+  psa_holds "$2" || return 1
+  log "IPFS: the pinning service already holds $(basename "$1") ($2) as $(psa GET "/pins?cid=$2&status=pinned&limit=1000" | jq -c '[.results[].pin.name]' || echo '?')"
+}
+
+# Imports `car` (shown as `label`) and names and awaits the import's pin.
+ipfs_car_send() {
+  local car="$1" cid="$2" name="$3" label="$4" before stale
   # A pin under `name` left queued or failed by an earlier run would block the rename (Filebase
   # refuses a second pin of one name), and the import supersedes it.
   [ -z "$name" ] || while IFS= read -r stale; do
     [ -n "$stale" ] || continue
     log "IPFS: dropping the unfinished pin $name ($stale)"
-    psa DELETE "/pins/$stale" >/dev/null || { rm -f "$car"; return 1; }
+    psa DELETE "/pins/$stale" >/dev/null || return 1
   done < <(psa GET "/pins?cid=$cid&status=queued,pinning,failed&limit=1000" \
     | jq -r --arg n "$name" '.results[]? | select(.pin.name == $n) | .requestid')
-  before="$(ipfs_car_pin_ids "$cid")" || { rm -f "$car"; return 1; }
-  log "IPFS: importing $(basename "$file") ($(wc -c <"$car" | tr -d ' ') bytes as CAR)"
-  ipfs_car_import "$car" || outcome=$?
-  rm -f "$car" "$car.response"
-  [ "$outcome" -eq 0 ] || return "$outcome"
+  before="$(ipfs_car_pin_ids "$cid")" || return 1
+  log "IPFS: importing $label ($(wc -c <"$car" | tr -d ' ') bytes as CAR)"
+  ipfs_car_import "$car" || return $?
   ipfs_car_name_pin "$cid" "$name" "$before"
 }
