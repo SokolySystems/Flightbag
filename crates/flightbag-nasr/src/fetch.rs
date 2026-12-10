@@ -11,7 +11,7 @@ use thiserror::Error;
 use crate::cycles::ResolvedCycle;
 
 /// User-Agent header identifying automated `Flightbag` AIRAC builds to FAA servers.
-pub const USER_AGENT: &str = "Flightbag/0.1 (+https://github.com/luofang34/Flightbag)";
+pub const USER_AGENT: &str = "Flightbag/0.1 (+https://github.com/SokolySystems/Flightbag)";
 
 const CHUNK_BYTES: usize = 1024 * 1024;
 

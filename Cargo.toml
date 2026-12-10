@@ -13,7 +13,7 @@ edition = "2024"
 version = "0.1.0"
 rust-version = "1.88"
 license = "AGPL-3.0-or-later"
-repository = "https://github.com/luofang34/Flightbag"
+repository = "https://github.com/SokolySystems/Flightbag"
 
 [workspace.dependencies]
 flightbag-core = { path = "crates/flightbag-core" }
@@ -34,7 +34,7 @@ time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 ureq = "3"
-world-core = { git = "https://github.com/luofang34/world", rev = "8f09edf87317bc4981d19d9a5258c9d863d1fb2c" }
+world-core = { git = "https://github.com/SokolySystems/world", rev = "039a4f03c805a839ce5acd1df244b516bef13ea6" }
 # Reading is all zip does here, so only the flate2 inflater: "deflate" would add the zopfli encoder.
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
