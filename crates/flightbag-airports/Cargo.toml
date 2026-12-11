@@ -1,0 +1,21 @@
+[package]
+name = "flightbag-airports"
+description = "Experimental prototype (not for navigation or flight): embedded global SIMAPT01 aerodrome pack and loader for Flightbag"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["std"]
+std = []
+
+[dependencies]
+flightbag-core.workspace = true
+
+[dev-dependencies]
+world-core.workspace = true
+
+[lints]
+workspace = true

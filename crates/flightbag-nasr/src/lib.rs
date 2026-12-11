@@ -11,6 +11,7 @@
 //!   (`Saa_Sub_File.zip/*.xml`) into 3D Special Use Airspace volumes (`P, R, W, MOA, A, NSA`),
 //!   evaluating geodesic arcs/circles and 3D `BASE` / `UNION` / `SUBTR` boolean operations.
 
+pub mod airports;
 pub mod boolean2d;
 pub mod charts;
 pub mod cifp;
@@ -27,6 +28,11 @@ use std::path::Path;
 use flightbag_core::AirspaceVolume;
 use thiserror::Error;
 
+pub use airports::{
+    AirportRenewalSource, AirportsCompileError, FaaNasrCsv, ICONIC_AIRPORTS, OurAirportsCsv,
+    OurAirportsName, RenewalScope, compile_airports, our_airports_us_names, parse_faa_nasr,
+    parse_our_airports, renew_airport_database,
+};
 pub use charts::{
     ChartProbeReport, HarvestedRasterPyramid, RasterChartSeries, ResolvedChartCycle,
     US_CHART_BOUNDS, resolve_chart_cycle,

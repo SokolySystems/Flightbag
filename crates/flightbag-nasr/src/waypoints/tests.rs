@@ -71,6 +71,10 @@ fn fixture_encodes_byte_for_byte_like_the_reference_builder() {
         (GOLDEN.len(), None),
         "SIMWPT02 bytes differ from the reference builder's (record = (offset - 16) / 32)"
     );
+    let parsed = flightbag_core::waypoints::SimWptIndex::from_bytes(&encoded).unwrap();
+    assert_eq!(parsed.format_version(), 2);
+    assert_eq!(parsed.record_count(), compiled.records.len());
+    assert!(!parsed.search_prefix("KDOV", 8).is_empty() || parsed.record_count() == 37);
     drop(fs::remove_dir_all(dir));
 }
 

@@ -186,6 +186,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "flightbag-airports"
+version = "0.1.0"
+dependencies = [
+ "flightbag-core",
+ "world-core",
+]
+
+[[package]]
 name = "flightbag-cli"
 version = "0.1.0"
 dependencies = [
@@ -205,6 +213,7 @@ dependencies = [
 name = "flightbag-core"
 version = "0.1.0"
 dependencies = [
+ "libm",
  "world-core",
 ]
 
@@ -212,6 +221,7 @@ dependencies = [
 name = "flightbag-nasr"
 version = "0.1.0"
 dependencies = [
+ "flightbag-airports",
  "flightbag-core",
  "i_overlay",
  "quick-xml",
