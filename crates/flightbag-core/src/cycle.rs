@@ -9,7 +9,7 @@ pub const AIRAC_CYCLE_SECONDS: i64 = 28 * 86_400;
 /// Anchor AIRAC cycle `2001` effective instant: `2020-01-02T09:01:00Z` (`1_577_955_660` Unix seconds).
 const EPOCH_2001_UNIX_S: i64 = 1_577_955_660;
 
-/// Errors returned when validating `Flightbag` identifiers or manifests.
+/// Errors returned when validating `Flightbag` identifiers, manifests, or airport packs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FlightbagError {
     /// Identifier contains invalid characters or length.
@@ -18,6 +18,8 @@ pub enum FlightbagError {
     InvalidSha256Hex,
     /// Runway or bounding geometry is malformed.
     InvalidGeometry,
+    /// Embedded or external `SIMAPT01` airport pack failed validation.
+    InvalidAirportPack(&'static str),
 }
 
 impl fmt::Display for FlightbagError {
@@ -26,6 +28,7 @@ impl fmt::Display for FlightbagError {
             Self::InvalidIdentifier => "flightbag identifier is empty or invalid ASCII",
             Self::InvalidSha256Hex => "digest must be 64 lowercase hexadecimal ASCII bytes",
             Self::InvalidGeometry => "aerodrome or chart geometry is malformed",
+            Self::InvalidAirportPack(detail) => detail,
         })
     }
 }

@@ -13,8 +13,8 @@
 //! FlightDeck reference builder byte for byte.
 
 mod airports;
-pub mod codes;
-mod csv_table;
+pub use flightbag_core::waypoints as codes;
+pub(crate) mod csv_table;
 mod fixes;
 mod navaids;
 mod pack;
@@ -29,16 +29,8 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
+pub use flightbag_core::waypoints::{RECORD_BYTES, SIMWPT02_MAGIC, SIMWPT02_VERSION};
 pub use pack::{encode_waypoints_binary, write_waypoints_pack};
-
-/// Binary magic header of `nasr_waypoints.bin`.
-pub const SIMWPT02_MAGIC: [u8; 8] = *b"SIMWPT02";
-
-/// Schema version of the `SIMWPT02` binary format.
-pub const SIMWPT02_VERSION: u32 = 2;
-
-/// Size of one encoded record.
-pub const RECORD_BYTES: usize = 32;
 
 const DISCLAIMER: &str = "EXPERIMENTAL PROTOTYPE — NOT FOR NAVIGATION OR FLIGHT. \
 Unverified research and visualization output; never use for real-world navigation, flight planning, \
