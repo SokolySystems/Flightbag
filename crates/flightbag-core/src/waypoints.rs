@@ -30,7 +30,7 @@ pub const KIND_AIRPORT: u8 = 0;
 pub const KIND_VORTAC: u8 = 1;
 /// VOR with DME.
 pub const KIND_VORDME: u8 = 2;
-/// VOR, or a VOR test facility (`VOT`).
+/// VHF Omnidirectional Range station (`VOR`).
 pub const KIND_VOR: u8 = 3;
 /// TACAN.
 pub const KIND_TACAN: u8 = 4;
