@@ -341,7 +341,7 @@ def load_nasr_data(cache_root: Path, cycle: str) -> tuple[dict, dict, dict, dict
         zip_candidates = sorted(glob.glob(str(cache_root / "*" / "*Effective*.zip")))
     if not zip_candidates:
         log("Warning: NASR cycle zip not found locally; skipping NASR runway/freq enrichment")
-        return {}, {}, {}, {}
+        return {}, {}, {}, {}, {}
 
     nasr_zip = Path(zip_candidates[-1])
     log(f"Reading FAA NASR CSV from {nasr_zip.name}...")
@@ -350,11 +350,12 @@ def load_nasr_data(cache_root: Path, cycle: str) -> tuple[dict, dict, dict, dict
     apt_coords: dict[str, tuple[float, float]] = {}
     apt_meta: dict[str, dict] = {}
     freqs_by_icao: dict[str, list] = {}
+    ils_map: dict[tuple[str, str, str], dict] = {}
 
     with zipfile.ZipFile(nasr_zip) as outer:
         csv_zips = [n for n in outer.namelist() if n.endswith("_CSV.zip")]
         if not csv_zips:
-            return {}, {}, {}, {}
+            return {}, {}, {}, {}, {}
         inner_bytes = outer.read(csv_zips[0])
         with zipfile.ZipFile(io.BytesIO(inner_bytes)) as inner:
             if "APT_BASE.csv" in inner.namelist():
@@ -372,6 +373,10 @@ def load_nasr_data(cache_root: Path, cycle: str) -> tuple[dict, dict, dict, dict
                         twr = (row.get("TWR_TYPE_CODE") or "").strip().upper()
                         lat = dms_to_deg(row.get("LAT_DECIMAL") or "")
                         lon = dms_to_deg(row.get("LONG_DECIMAL") or "")
+                        try:
+                            elev_ft = float(row.get("ELEV") or 0.0)
+                        except Exception:
+                            elev_ft = 0.0
                         if icao and lat and lon:
                             apt_coords[icao] = (lat, lon)
                         if icao and status == "O" and site_type == "A":
@@ -380,6 +385,7 @@ def load_nasr_data(cache_root: Path, cycle: str) -> tuple[dict, dict, dict, dict
                                 "towered": twr.startswith("ATCT"),
                                 "longest_ft": 0.0,
                                 "has_hard": False,
+                                "elev_ft": elev_ft,
                             }
             if "APT_RWY.csv" in inner.namelist():
                 with io.TextIOWrapper(inner.open("APT_RWY.csv"), encoding="utf-8", errors="replace") as f:
@@ -428,7 +434,44 @@ def load_nasr_data(cache_root: Path, cycle: str) -> tuple[dict, dict, dict, dict
                         if fac and freq and any(k in use for k in ("RAMP", "METERING", "GND", "APRON")):
                             icao = apt_id_map.get(fac, fac)
                             freqs_by_icao.setdefault(icao, []).append({"freq": freq, "use": use})
-    return runways_by_site, freqs_by_icao, apt_coords, apt_meta
+            if "ILS_BASE.csv" in inner.namelist():
+                with io.TextIOWrapper(inner.open("ILS_BASE.csv"), encoding="utf-8", errors="replace") as f:
+                    for row in csv.DictReader(f):
+                        status = (row.get("COMPONENT_STATUS") or "").upper()
+                        if "OPERATIONAL" not in status:
+                            continue
+                        arpt_id = (row.get("ARPT_ID") or "").strip().upper()
+                        icao = apt_id_map.get(arpt_id, arpt_id)
+                        rwy_end = (row.get("RWY_END_ID") or "").strip().upper()
+                        loc_id = (row.get("ILS_LOC_ID") or "").strip().upper()
+                        lat = dms_to_deg(row.get("LAT_DECIMAL") or "")
+                        lon = dms_to_deg(row.get("LONG_DECIMAL") or "")
+                        if icao and rwy_end:
+                            ils_map[(icao, rwy_end, loc_id)] = {
+                                "rwy_end": rwy_end,
+                                "cat": (row.get("CATEGORY") or "").strip().upper(),
+                                "loc_lat": lat,
+                                "loc_lon": lon,
+                                "gs_lat": None,
+                                "gs_lon": None,
+                            }
+            if "ILS_GS.csv" in inner.namelist():
+                with io.TextIOWrapper(inner.open("ILS_GS.csv"), encoding="utf-8", errors="replace") as f:
+                    for row in csv.DictReader(f):
+                        arpt_id = (row.get("ARPT_ID") or "").strip().upper()
+                        icao = apt_id_map.get(arpt_id, arpt_id)
+                        rwy_end = (row.get("RWY_END_ID") or "").strip().upper()
+                        loc_id = (row.get("ILS_LOC_ID") or "").strip().upper()
+                        lat = dms_to_deg(row.get("LAT_DECIMAL") or "")
+                        lon = dms_to_deg(row.get("LONG_DECIMAL") or "")
+                        key = (icao, rwy_end, loc_id)
+                        if key in ils_map and lat and lon:
+                            ils_map[key]["gs_lat"] = lat
+                            ils_map[key]["gs_lon"] = lon
+    ils_by_icao: dict[str, list[dict]] = {}
+    for (icao, _, _), item in ils_map.items():
+        ils_by_icao.setdefault(icao, []).append(item)
+    return runways_by_site, freqs_by_icao, apt_coords, apt_meta, ils_by_icao
 
 
 def ll_to_enu(lat: float, lon: float, ref_lat: float, ref_lon: float) -> tuple[float, float]:
@@ -1112,6 +1155,118 @@ def shorten_stand_label(raw: str) -> str:
     return s[:12]
 
 
+def extend_taxiway_runway_stubs_enu(
+    pts: list[tuple[float, float]],
+    runway_axes_enu: list[dict],
+) -> list[tuple[float, float]]:
+    """Extend short dead-end taxiway centerlines that stop just outside a runway centerline."""
+    if len(pts) < 2 or not runway_axes_enu:
+        return pts
+    out = list(pts)
+    for is_start in (True, False):
+        p_tip = out[0] if is_start else out[-1]
+        p_adj = out[1] if is_start else out[-2]
+        vx, vy = p_tip[0] - p_adj[0], p_tip[1] - p_adj[1]
+        v_len = math.hypot(vx, vy)
+        if v_len < 1.0:
+            continue
+        ux, uy = vx / v_len, vy / v_len
+        best_ext = None
+        best_d = 1e9
+        for ax in runway_axes_enu:
+            adx, ady = ax["p2"][0] - ax["p1"][0], ax["p2"][1] - ax["p1"][1]
+            al2 = adx * adx + ady * ady
+            if al2 < 1.0:
+                continue
+            t = ((p_tip[0] - ax["p1"][0]) * adx + (p_tip[1] - ax["p1"][1]) * ady) / al2
+            if not (0.01 <= t <= 0.99):
+                continue
+            px, py = ax["p1"][0] + adx * t, ax["p1"][1] + ady * t
+            d_cen = math.hypot(px - p_tip[0], py - p_tip[1])
+            if ax["w"] * 0.5 - 2.0 < d_cen <= ax["w"] * 0.5 + 32.0:
+                fwd_dot = ((px - p_tip[0]) * ux + (py - p_tip[1]) * uy) / max(1e-6, d_cen)
+                if fwd_dot > 0.35 and d_cen < best_d:
+                    best_d = d_cen
+                    best_ext = (px, py)
+        if best_ext is not None:
+            if is_start:
+                out.insert(0, best_ext)
+            else:
+                out.append(best_ext)
+    return out
+
+
+def sample_polyline_at(pts: list[tuple[float, float]], target_s: float) -> tuple[float, float]:
+    """Return interpolated `(x, y)` at arc-length `target_s` along ENU polyline."""
+    if not pts:
+        return (0.0, 0.0)
+    if target_s <= 0.0 or len(pts) == 1:
+        return pts[0]
+    acc = 0.0
+    for i in range(len(pts) - 1):
+        seg = math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1])
+        if acc + seg >= target_s and seg > 1e-6:
+            frac = (target_s - acc) / seg
+            return (
+                pts[i][0] + (pts[i + 1][0] - pts[i][0]) * frac,
+                pts[i][1] + (pts[i + 1][1] - pts[i][1]) * frac,
+            )
+        acc += seg
+    return pts[-1]
+
+
+def emit_ils_ladder_marking(
+    bar_enu: list[tuple[float, float]],
+    ref_lat: float,
+    ref_lon: float,
+    icao: str,
+    marking_lines: list,
+    special_feats: list,
+) -> None:
+    """Emit FAA AIM FIG 2-3-16 Detail 2 ILS Critical Area Holding Position ladder."""
+    p0, p1 = bar_enu[0], bar_enu[1]
+    dx, dy = p1[0] - p0[0], p1[1] - p0[1]
+    bar_len = math.hypot(dx, dy)
+    if bar_len < 3.0:
+        return
+    lx, ly = dx / bar_len, dy / bar_len
+    tx, ty = ly, -lx
+
+    def _ar_quad(s0: float, s1: float, d0: float, d1: float) -> list[list[float]]:
+        pts = [
+            enu_to_ll(p0[0] + lx * s0 + tx * d0, p0[1] + ly * s0 + ty * d0, ref_lat, ref_lon),
+            enu_to_ll(p0[0] + lx * s1 + tx * d0, p0[1] + ly * s1 + ty * d0, ref_lat, ref_lon),
+            enu_to_ll(p0[0] + lx * s1 + tx * d1, p0[1] + ly * s1 + ty * d1, ref_lat, ref_lon),
+            enu_to_ll(p0[0] + lx * s0 + tx * d1, p0[1] + ly * s0 + ty * d1, ref_lat, ref_lon),
+        ]
+        ring = [[pt[0], pt[1]] for pt in pts]
+        ring.append(ring[0])
+        return ring
+
+    marking_lines.append({
+        "geometry": {"type": "LineString", "coordinates": [list(enu_to_ll(p0[0], p0[1], ref_lat, ref_lon)), list(enu_to_ll(p1[0], p1[1], ref_lat, ref_lon))]},
+        "properties": {"kind": "ils_hold_line", "icao": icao, "freq": "", "on_runway": 0, "chart_only": 0},
+    })
+    special_feats.append({
+        "geometry": {"type": "Polygon", "coordinates": [_ar_quad(0.0, bar_len, -0.78, 0.78)]},
+        "properties": {"kind": "ils_hold_backing_poly", "icao": icao, "label": "", "cs_text": "", "chart_only": 0},
+    })
+    for d0, d1 in ((-0.56, -0.28), (0.28, 0.56)):
+        special_feats.append({
+            "geometry": {"type": "Polygon", "coordinates": [_ar_quad(0.0, bar_len, d0, d1)]},
+            "properties": {"kind": "ils_hold_yellow_poly", "icao": icao, "label": "", "cs_text": "", "chart_only": 0},
+        })
+    # Paired cross rungs every 3.05 m (10 ft) across width of taxiway
+    pair_x = 0.90
+    while pair_x + 0.82 <= bar_len - 0.30:
+        for rx0, rx1 in ((pair_x, pair_x + 0.26), (pair_x + 0.56, pair_x + 0.82)):
+            special_feats.append({
+                "geometry": {"type": "Polygon", "coordinates": [_ar_quad(rx0, rx1, -0.32, 0.32)]},
+                "properties": {"kind": "ils_hold_yellow_poly", "icao": icao, "label": "", "cs_text": "", "chart_only": 0},
+            })
+        pair_x += 3.05
+
+
 def process_airport(
     icao: str,
     faa_by_icao: dict,
@@ -1119,6 +1274,8 @@ def process_airport(
     nasr_rwys: dict,
     nasr_freqs: dict,
     nasr_coords: dict,
+    nasr_meta: dict,
+    nasr_ils: dict,
     overrides: dict,
 ) -> dict:
     pavement_feats = []
@@ -1144,7 +1301,7 @@ def process_airport(
                 sample_pts.append((pt[1], pt[0]))
 
     if not sample_pts:
-        return {"pavement": [], "marking_lines": [], "special": [], "stands": [], "labels": [], "svs": None}
+        return {"pavement": [], "marking_lines": [], "special": [], "stands": [], "labels": [], "svs": None, "runway_polys_ll": []}
 
     lats = [p[0] for p in sample_pts]
     lons = [p[1] for p in sample_pts]
@@ -1469,7 +1626,7 @@ def process_airport(
                 g = ov["geometry"]
                 lines = [g["coordinates"]] if g["type"] == "LineString" else (g["coordinates"] if g["type"] == "MultiLineString" else [])
                 for line in lines:
-                    pts_raw = [ll_to_enu(pt[1], pt[0], ref_lat, ref_lon) for pt in line]
+                    pts_raw = extend_taxiway_runway_stubs_enu([ll_to_enu(pt[1], pt[0], ref_lat, ref_lon) for pt in line], runway_axes_enu)
                     pts_enu = fillet_polyline_enu(pts_raw, radius_m=max(8.0, fallback_twy_hw * 1.4))
                     for i in range(len(pts_enu) - 1):
                         ax, ay = pts_enu[i]
@@ -1601,7 +1758,7 @@ def process_airport(
         for line in lines:
             if len(line) < 2:
                 continue
-            pts_raw = [ll_to_enu(pt[1], pt[0], ref_lat, ref_lon) for pt in line]
+            pts_raw = extend_taxiway_runway_stubs_enu([ll_to_enu(pt[1], pt[0], ref_lat, ref_lon) for pt in line], runway_axes_enu)
             # Filter out stray features outside airport area (>7 km from ref)
             if math.hypot(pts_raw[0][0], pts_raw[0][1]) > 7000.0 and math.hypot(pts_raw[-1][0], pts_raw[-1][1]) > 7000.0:
                 continue
@@ -1671,18 +1828,65 @@ def process_airport(
                 "properties": {"kind": "taxiway", "icao": icao, "name": des, "badge_id": f"twy|{des}", "on_runway": 0, "chart_only": 1, "cs_text": ""},
             })
     else:
+        # Fallback airports without FAA AM_Taxiway: clear runways for short stubs (e.g. KWRI K) and repeat long corridors (L, H)
+        twy_by_des: dict[str, list[list[tuple[float, float]]]] = {}
         for des, pts in twy_ref_lines:
-            mid = pts[len(pts) // 2]
-            if point_in_any_poly(mid[0], mid[1], runway_polys_enu):
-                continue
-            if any(nm == des and math.hypot(mid[0] - px, mid[1] - py) < 85.0 for nm, px, py in placed_twy_pts):
-                continue
-            placed_twy_pts.append((des, mid[0], mid[1]))
-            lon, lat = enu_to_ll(mid[0], mid[1], ref_lat, ref_lon)
-            label_feats.append({
-                "geometry": {"type": "Point", "coordinates": [lon, lat]},
-                "properties": {"kind": "taxiway", "icao": icao, "name": des, "badge_id": f"twy|{des}", "on_runway": 0, "chart_only": 1, "cs_text": ""},
-            })
+            twy_by_des.setdefault(des, []).append(pts)
+        for des, poly_list in twy_by_des.items():
+            poly_list.sort(key=lambda p: -polyline_length_enu(p))
+            for pts in poly_list:
+                t_len = polyline_length_enu(pts)
+                if t_len < 320.0:
+                    placed_one = False
+                    for thresh_any in (24.0, 12.0):
+                        for frac in (0.50, 0.28, 0.72, 0.16, 0.84, 0.08, 0.92):
+                            cand = sample_polyline_at(pts, t_len * frac)
+                            if point_in_any_poly(cand[0], cand[1], runway_polys_enu):
+                                continue
+                            if any(nm == des and math.hypot(cand[0] - px, cand[1] - py) < 85.0 for nm, px, py in placed_twy_pts):
+                                continue
+                            if any(math.hypot(cand[0] - px, cand[1] - py) < thresh_any for _, px, py in placed_twy_pts):
+                                continue
+                            placed_twy_pts.append((des, cand[0], cand[1]))
+                            lon, lat = enu_to_ll(cand[0], cand[1], ref_lat, ref_lon)
+                            label_feats.append({
+                                "geometry": {"type": "Point", "coordinates": [lon, lat]},
+                                "properties": {"kind": "taxiway", "icao": icao, "name": des, "badge_id": f"twy|{des}", "on_runway": 0, "chart_only": 1, "cs_text": ""},
+                            })
+                            placed_one = True
+                            break
+                        if placed_one:
+                            break
+                else:
+                    s_cur = 150.0
+                    added_for_line = 0
+                    while s_cur <= t_len - 90.0:
+                        cand = sample_polyline_at(pts, s_cur)
+                        s_cur += 260.0
+                        if point_in_any_poly(cand[0], cand[1], runway_polys_enu):
+                            continue
+                        if any(nm == des and math.hypot(cand[0] - px, cand[1] - py) < 180.0 for nm, px, py in placed_twy_pts):
+                            continue
+                        if any(math.hypot(cand[0] - px, cand[1] - py) < 28.0 for _, px, py in placed_twy_pts):
+                            continue
+                        placed_twy_pts.append((des, cand[0], cand[1]))
+                        lon, lat = enu_to_ll(cand[0], cand[1], ref_lat, ref_lon)
+                        label_feats.append({
+                            "geometry": {"type": "Point", "coordinates": [lon, lat]},
+                            "properties": {"kind": "taxiway", "icao": icao, "name": des, "badge_id": f"twy|{des}", "on_runway": 0, "chart_only": 1, "cs_text": ""},
+                        })
+                        added_for_line += 1
+                    if added_for_line == 0:
+                        for frac in (0.50, 0.25, 0.75):
+                            cand = sample_polyline_at(pts, t_len * frac)
+                            if not point_in_any_poly(cand[0], cand[1], runway_polys_enu) and not any(nm == des and math.hypot(cand[0] - px, cand[1] - py) < 85.0 for nm, px, py in placed_twy_pts):
+                                placed_twy_pts.append((des, cand[0], cand[1]))
+                                lon, lat = enu_to_ll(cand[0], cand[1], ref_lat, ref_lon)
+                                label_feats.append({
+                                    "geometry": {"type": "Point", "coordinates": [lon, lat]},
+                                    "properties": {"kind": "taxiway", "icao": icao, "name": des, "badge_id": f"twy|{des}", "on_runway": 0, "chart_only": 1, "cs_text": ""},
+                                })
+                                break
 
     # 4. Pure FAA Geometric Pattern A Hold-Short Bars, Curved Enhanced Centerlines, & Flanking SPHPS
     def point_to_axis_dist(x: float, y: float, ax: dict) -> float:
@@ -1728,27 +1932,72 @@ def process_airport(
         right_out = max(3.5, min(22.0, right_d - 0.25)) if right_d >= 2.0 else fallback_half
         return left_out, right_out
 
-    placed_twy_holds: list[tuple[int, float, float]] = []
+    def seg_to_seg_dist(a0: tuple[float, float], a1: tuple[float, float], b0: tuple[float, float], b1: tuple[float, float]) -> float:
+        def pt_seg_d2(p: tuple[float, float], s0: tuple[float, float], s1: tuple[float, float]) -> float:
+            dx_, dy_ = s1[0] - s0[0], s1[1] - s0[1]
+            l2 = dx_ * dx_ + dy_ * dy_
+            t_ = 0.0 if l2 < 1e-9 else max(0.0, min(1.0, ((p[0] - s0[0]) * dx_ + (p[1] - s0[1]) * dy_) / l2))
+            return (p[0] - (s0[0] + t_ * dx_)) ** 2 + (p[1] - (s0[1] + t_ * dy_)) ** 2
+
+        # Check proper segment intersection first
+        def ccw(p1: tuple[float, float], p2: tuple[float, float], p3: tuple[float, float]) -> float:
+            return (p2[0] - p1[0]) * (p3[1] - p1[1]) - (p2[1] - p1[1]) * (p3[0] - p1[0])
+
+        d1, d2 = ccw(b0, b1, a0), ccw(b0, b1, a1)
+        d3, d4 = ccw(a0, a1, b0), ccw(a0, a1, b1)
+        if d1 * d2 <= 0.0 and d3 * d4 <= 0.0 and not (d1 == 0.0 and d2 == 0.0 and d3 == 0.0 and d4 == 0.0):
+            return 0.0
+        return math.sqrt(min(pt_seg_d2(a0, b0, b1), pt_seg_d2(a1, b0, b1), pt_seg_d2(b0, a0, a1), pt_seg_d2(b1, a0, a1)))
+
+    placed_twy_holds: list[tuple[int, float, float, float, float, tuple[float, float], tuple[float, float]]] = []
     placed_rwy_holds: list[tuple[float, float]] = []
     placed_sphps: list[tuple[str, float, float]] = []
 
     enh_strokes: list[list[list[float]]] = []
 
-    for pts_raw in twy_polylines_enu:
-        pts = densify_polyline_enu(pts_raw, 4.0)
-        if len(pts) < 2:
-            continue
-        for r_idx, ax in enumerate(runway_axes_enu):
-            rwy_w = ax["w"]
-            enter_thresh = rwy_w * 0.5 + 8.0
-            setback_cl = max(rwy_w * 0.5 + 22.0, 76.2 if rwy_w >= 44.0 else (61.0 if rwy_w >= 29.0 else 38.1))
-            dists = [point_to_axis_dist(p[0], p[1], ax) for p in pts]
+    apt_elev_ft = float((nasr_meta.get(icao) or {}).get("elev_ft") or 0.0)
+    elev_bonus_m = max(0.0, apt_elev_ft * 0.003048)
+    apt_ils_list = nasr_ils.get(icao, [])
+
+    densified_twys = [p for p in (densify_polyline_enu(raw, 4.0) for raw in twy_polylines_enu) if len(p) >= 2]
+    twy_vert_bins: dict[tuple[int, int], list[tuple[int, int]]] = {}
+    for pi, dpts in enumerate(densified_twys):
+        for vi, (vx, vy) in enumerate(dpts):
+            twy_vert_bins.setdefault((int(math.floor(vx / 5.0)), int(math.floor(vy / 5.0))), []).append((pi, vi))
+
+    def nearby_twy_vertices(pi_cur: int, x: float, y: float, radius: float = 4.5) -> list[tuple[int, int]]:
+        cx, cy = int(math.floor(x / 5.0)), int(math.floor(y / 5.0))
+        out_v = []
+        r2 = radius * radius
+        for bx_c in range(cx - 1, cx + 2):
+            for by_c in range(cy - 1, cy + 2):
+                for pj, vj in twy_vert_bins.get((bx_c, by_c), ()):
+                    if pj == pi_cur:
+                        continue
+                    qx, qy = densified_twys[pj][vj]
+                    if (qx - x) ** 2 + (qy - y) ** 2 <= r2:
+                        out_v.append((pj, vj))
+        return out_v
+
+    for r_idx, ax in enumerate(runway_axes_enu):
+        rwy_w = ax["w"]
+        has_cat23_ils = any(item["rwy_end"] in (ax["end1"], ax["end2"]) and "II" in item["cat"] for item in apt_ils_list)
+        # FAA AC 150/5300-13B Table 3-8: ADG VI (>=58m wide or CAT II/III) 280 ft (85.34 m) + elevation adjustment
+        base_setback = 85.34 if (rwy_w >= 58.0 or has_cat23_ils) else (76.20 if rwy_w >= 44.0 else (61.0 if rwy_w >= 29.0 else 38.1))
+        setback_cl = max(rwy_w * 0.5 + 22.0, base_setback + elev_bonus_m)
+        enter_thresh = rwy_w * 0.5 + 8.0
+        rwy_lbl = normalize_rwy_label(ax["name"])
+        all_dists = [[point_to_axis_dist(p[0], p[1], ax) for p in dpts] for dpts in densified_twys]
+
+        # Seed BFS walk from every polyline corridor exit
+        queue: list[tuple[int, int, int, float, list[tuple[float, float]], frozenset[int]]] = []
+        spawned_forks: set[tuple[int, int]] = set()
+        for pi, dpts in enumerate(densified_twys):
+            dists = all_dists[pi]
             in_flags = [d <= enter_thresh for d in dists]
             if not any(in_flags):
                 continue
-
-            # Find contiguous intervals inside runway corridor, then walk outward along both exits
-            n = len(pts)
+            n = len(dpts)
             k = 0
             while k < n:
                 if not in_flags[k]:
@@ -1757,54 +2006,205 @@ def process_airport(
                 end_k = k
                 while end_k + 1 < n and in_flags[end_k + 1]:
                     end_k += 1
-                # Two exits: backward (step_dir = -1 from k) and forward (step_dir = +1 from end_k)
                 for start_i, step_dir in ((k, -1), (end_k, +1)):
-                    cur_i = start_i
-                    while 0 <= cur_i + step_dir < n:
-                        nxt_i = cur_i + step_dir
-                        d0, d1 = dists[cur_i], dists[nxt_i]
-                        if d1 >= setback_cl:
-                            frac = 0.0 if abs(d1 - d0) < 1e-6 else max(0.0, min(1.0, (setback_cl - d0) / (d1 - d0)))
-                            p0, p1 = pts[cur_i], pts[nxt_i]
-                            bx = p0[0] + (p1[0] - p0[0]) * frac
-                            by = p0[1] + (p1[1] - p0[1]) * frac
-                            # Tangent pointing INTO runway is p0 -> p1 reversed (i.e. nxt -> cur)
-                            tdx, tdy = p0[0] - p1[0], p0[1] - p1[1]
-                            tL = math.hypot(tdx, tdy)
-                            if tL < 0.2:
-                                break
-                            tx, ty = tdx / tL, tdy / tL
-                            if point_in_any_poly(bx, by, runway_polys_enu):
-                                break
-                            if min_dist_to_other_rwys(bx, by, r_idx) < 14.0:
-                                break
-                            if has_faa_twy and not point_in_any_poly(bx, by, faa_twy_polys_enu):
-                                break
-                            if any(ri == r_idx and math.hypot(bx - hx, by - hy) < 24.0 for ri, hx, hy in placed_twy_holds):
-                                break
-                            if any(math.hypot(bx - hx, by - hy) < 15.0 for _, hx, hy in placed_twy_holds):
-                                break
-
-                            placed_twy_holds.append((r_idx, bx, by))
-                            lx, ly = -ty, tx
-                            left_d, right_d = probe_taxiway_bounds(bx, by, lx, ly)
-                            bar = [(bx - lx * right_d, by - ly * right_d), (bx + lx * left_d, by + ly * left_d)]
-                            rwy_lbl = normalize_rwy_label(ax["name"])
-                            emit_pattern_a_polyline(bar, (tx, ty), ref_lat, ref_lon, icao, rwy_lbl, 0, True, marking_lines, special_feats, svs_holds)
-
-                            # Curved 150 ft (45.7m) enhanced centerline tracing away from runway
-                            enh_trace = [(bx, by)] + extract_subpolyline(pts, nxt_i, step_dir, 45.7)
-                            for side_m in (-0.45, 0.45):
-                                enh_strokes.extend(sample_dashed_lines_along(enh_trace, side_m, 2.74, 0.91, ref_lat, ref_lon))
-
-                            # Ground-painted FAA Appendix B SPHPS strictly on hold side flanking centerline
-                            emit_ground_sphps(
-                                bx, by, tx, ty, left_d, right_d, rwy_lbl,
-                                runway_polys_enu, placed_sphps, ref_lat, ref_lon, icao, special_feats,
-                            )
-                            break
-                        cur_i = nxt_i
+                    queue.append((pi, start_i, step_dir, setback_cl, [], frozenset({pi})))
+                    spawned_forks.add((pi, step_dir))
                 k = end_k + 1
+
+        while queue:
+            cur_pi, start_vi, step_dir, min_setback, prefix_trace, visited_polys = queue.pop(0)
+            pts = densified_twys[cur_pi]
+            dists = all_dists[cur_pi]
+            n = len(pts)
+            cur_i = start_vi
+            walk_trace = list(prefix_trace)
+            emitted_trunk = False
+            while 0 <= cur_i + step_dir < n:
+                nxt_i = cur_i + step_dir
+                p0, p1 = pts[cur_i], pts[nxt_i]
+                d0, d1 = dists[cur_i], dists[nxt_i]
+                if not walk_trace or math.hypot(walk_trace[-1][0] - p0[0], walk_trace[-1][1] - p0[1]) > 0.5:
+                    walk_trace.append(p0)
+
+                # Check for diverging 1st-hop Y-fork branches near setback window [setback - 20m .. setback + 18m]
+                if len(visited_polys) == 1 and rwy_w * 0.5 + 14.0 <= d0 <= setback_cl + 18.0:
+                    tdx_m, tdy_m = p1[0] - p0[0], p1[1] - p0[1]
+                    tL_m = max(1e-6, math.hypot(tdx_m, tdy_m))
+                    umx, umy = tdx_m / tL_m, tdy_m / tL_m
+                    for pj, vj in nearby_twy_vertices(cur_pi, p0[0], p0[1], 5.0):
+                        if pj in visited_polys:
+                            continue
+                        b_pts = densified_twys[pj]
+                        b_dists = all_dists[pj]
+                        # Measure trunk chord ~32m ahead for filleted Y-forks that split gradually
+                        t_look = min(n - 1, cur_i + 8) if step_dir > 0 else max(0, cur_i - 8)
+                        tdx_c = pts[t_look][0] - p0[0]
+                        tdy_c = pts[t_look][1] - p0[1]
+                        tL_c = max(1e-6, math.hypot(tdx_c, tdy_c))
+                        for b_dir in (-1, 1):
+                            if (pj, b_dir) in spawned_forks:
+                                continue
+                            look_i = vj + b_dir * 9
+                            if not (0 <= look_i < len(b_pts)):
+                                look_i = (len(b_pts) - 1) if b_dir > 0 else 0
+                            if look_i == vj:
+                                continue
+                            b_end_i = (len(b_pts) - 1) if b_dir > 0 else 0
+                            if b_dists[look_i] <= d0 + 6.0 or b_dists[b_end_i] - d0 < 14.0:
+                                continue
+                            bdx, bdy = b_pts[look_i][0] - b_pts[vj][0], b_pts[look_i][1] - b_pts[vj][1]
+                            bL = max(1e-6, math.hypot(bdx, bdy))
+                            dot_chord = (bdx / bL) * (tdx_c / tL_c) + (bdy / bL) * (tdy_c / tL_c)
+                            perp_out = abs((bdx / bL) * (-ax["uy"]) + (bdy / bL) * ax["ux"])
+                            if dot_chord < 0.96 and perp_out >= 0.35:
+                                spawned_forks.add((pj, b_dir))
+                                queue.append((
+                                    pj, vj, b_dir,
+                                    max(setback_cl, d0 + 22.0),
+                                    list(walk_trace),
+                                    visited_polys | {pj},
+                                ))
+
+                if not emitted_trunk and d1 >= min_setback:
+                    frac = 0.0 if abs(d1 - d0) < 1e-6 else max(0.0, min(1.0, (min_setback - d0) / (d1 - d0)))
+                    bx = p0[0] + (p1[0] - p0[0]) * frac
+                    by = p0[1] + (p1[1] - p0[1]) * frac
+                    # Tangent pointing INTO runway is p0 -> p1 reversed (nxt -> cur)
+                    tdx, tdy = p0[0] - p1[0], p0[1] - p1[1]
+                    tL = math.hypot(tdx, tdy)
+                    is_fork_branch = len(visited_polys) > 1
+                    if tL >= 0.2:
+                        tx, ty = tdx / tL, tdy / tL
+                        lx, ly = -ty, tx
+                        left_d, right_d = probe_taxiway_bounds(bx, by, lx, ly)
+                        bar = [(bx - lx * right_d, by - ly * right_d), (bx + lx * left_d, by + ly * left_d)]
+                        min_bar_sep = 16.0 if is_fork_branch else 10.0
+                        overlaps_bar = any(
+                            seg_to_seg_dist(bar[0], bar[1], hbar0, hbar1) < min_bar_sep
+                            for _, _, _, _, _, hbar0, hbar1 in placed_twy_holds
+                        )
+                        hard_blocked = (
+                            point_in_any_poly(bx, by, runway_polys_enu)
+                            or min_dist_to_other_rwys(bx, by, r_idx) < 14.0
+                            or (has_faa_twy and not point_in_any_poly(bx, by, faa_twy_polys_enu))
+                            or any(
+                                (math.hypot(bx - hx, by - hy) < 14.0)
+                                or (ri == r_idx and math.hypot(bx - hx, by - hy) < 25.0 and abs(tx * htx + ty * hty) > 0.85)
+                                for ri, hx, hy, htx, hty, _, _ in placed_twy_holds
+                            )
+                        )
+                        if hard_blocked and not is_fork_branch:
+                            emitted_trunk = True
+                        elif not hard_blocked and overlaps_bar and is_fork_branch and d1 <= setback_cl + 65.0:
+                            # Keep advancing along diverging Y-fork curve until bar clears trunk hold-short cleanly
+                            pass
+                        else:
+                            emitted_trunk = True
+                            if not hard_blocked and not overlaps_bar:
+                                placed_twy_holds.append((r_idx, bx, by, tx, ty, bar[0], bar[1]))
+                                emit_pattern_a_polyline(bar, (tx, ty), ref_lat, ref_lon, icao, rwy_lbl, 0, True, marking_lines, special_feats, svs_holds)
+                                enh_trace = [(bx, by)] + extract_subpolyline(pts, nxt_i, step_dir, 45.7)
+                                for side_m in (-0.45, 0.45):
+                                    enh_strokes.extend(sample_dashed_lines_along(enh_trace, side_m, 2.74, 0.91, ref_lat, ref_lon))
+                                emit_ground_sphps(
+                                    bx, by, tx, ty, left_d, right_d, rwy_lbl,
+                                    runway_polys_enu, placed_sphps, ref_lat, ref_lon, icao, special_feats,
+                                )
+                    else:
+                        emitted_trunk = True
+                    max_walk_d = setback_cl + (65.0 if is_fork_branch else 28.0)
+                    if emitted_trunk and d0 > max_walk_d:
+                        break
+                elif emitted_trunk and d0 > setback_cl + (65.0 if len(visited_polys) > 1 else 28.0):
+                    break
+                cur_i = nxt_i
+
+    # FAA Order 6750.16E & AIM FIG 2-3-16 ILS Critical Area Holding Position Markings ("Ladder")
+    ils_rects_enu: list[tuple[dict, list[tuple[float, float]]]] = []
+    for ils_item in apt_ils_list:
+        re_id = ils_item["rwy_end"]
+        matched_ax = None
+        for ax in runway_axes_enu:
+            if ax["end1"] == re_id:
+                matched_ax = (ax["p1"], ax["ux"], ax["uy"], ax["len"])
+                break
+            if ax["end2"] == re_id:
+                matched_ax = (ax["p2"], -ax["ux"], -ax["uy"], ax["len"])
+                break
+        if matched_ax is None:
+            continue
+        p_thr, ux_a, uy_a, rlen = matched_ax
+        rx_a, ry_a = uy_a, -ux_a
+        is_cat23 = "II" in ils_item["cat"]
+
+        def _box_ar_poly(a0: float, a1: float, r0: float, r1: float) -> list[tuple[float, float]]:
+            return [
+                (p_thr[0] + ux_a * a0 + rx_a * r0, p_thr[1] + uy_a * a0 + ry_a * r0),
+                (p_thr[0] + ux_a * a1 + rx_a * r0, p_thr[1] + uy_a * a1 + ry_a * r0),
+                (p_thr[0] + ux_a * a1 + rx_a * r1, p_thr[1] + uy_a * a1 + ry_a * r1),
+                (p_thr[0] + ux_a * a0 + rx_a * r1, p_thr[1] + uy_a * a0 + ry_a * r1),
+            ]
+
+        if ils_item["gs_lat"] is not None and ils_item["gs_lon"] is not None:
+            gx, gy = ll_to_enu(ils_item["gs_lat"], ils_item["gs_lon"], ref_lat, ref_lon)
+            a_gs = (gx - p_thr[0]) * ux_a + (gy - p_thr[1]) * uy_a
+            r_gs = (gx - p_thr[0]) * rx_a + (gy - p_thr[1]) * ry_a
+            if 10.0 <= abs(r_gs) <= 240.0 and -200.0 <= a_gs <= rlen + 200.0:
+                gs_fwd = 396.0 if is_cat23 else 244.0
+                side = 1.0 if r_gs >= 0.0 else -1.0
+                r_out = side * (abs(r_gs) + 30.5)
+                ils_rects_enu.append((ils_item, _box_ar_poly(a_gs - gs_fwd, a_gs + 30.5, min(0.0, r_out), max(0.0, r_out))))
+
+        if ils_item["loc_lat"] is not None and ils_item["loc_lon"] is not None:
+            lx_p, ly_p = ll_to_enu(ils_item["loc_lat"], ils_item["loc_lon"], ref_lat, ref_lon)
+            a_loc = (lx_p - p_thr[0]) * ux_a + (ly_p - p_thr[1]) * uy_a
+            loc_hw = 122.0 if is_cat23 else 61.0
+            ils_rects_enu.append((ils_item, _box_ar_poly(a_loc - 610.0, a_loc + 15.0, -loc_hw, loc_hw)))
+
+    placed_ils_holds: list[tuple[float, float]] = []
+    for _, box_poly in ils_rects_enu:
+        for dpts in densified_twys:
+            in_flags = [point_in_poly(p[0], p[1], box_poly) for p in dpts]
+            if not any(in_flags):
+                continue
+            for si in range(len(dpts) - 1):
+                if in_flags[si] == in_flags[si + 1]:
+                    continue
+                p0, p1 = dpts[si], dpts[si + 1]
+                # Cross boundary at segment midpoint (dpts is 4 m densified, refine to 0.5 m)
+                lo_u, hi_u = 0.0, 1.0
+                inside_at_0 = in_flags[si]
+                for _ in range(5):
+                    mid_u = 0.5 * (lo_u + hi_u)
+                    mx = p0[0] + (p1[0] - p0[0]) * mid_u
+                    my = p0[1] + (p1[1] - p0[1]) * mid_u
+                    if point_in_poly(mx, my, box_poly) == inside_at_0:
+                        lo_u = mid_u
+                    else:
+                        hi_u = mid_u
+                u_c = 0.5 * (lo_u + hi_u)
+                bx = p0[0] + (p1[0] - p0[0]) * u_c
+                by = p0[1] + (p1[1] - p0[1]) * u_c
+                tdx, tdy = p1[0] - p0[0], p1[1] - p0[1]
+                tL = math.hypot(tdx, tdy)
+                if tL < 0.2:
+                    continue
+                tx, ty = tdx / tL, tdy / tL
+                if point_in_any_poly(bx, by, runway_polys_enu):
+                    continue
+                if min_dist_to_other_rwys(bx, by, -1) < 35.0:
+                    continue
+                if has_faa_twy and not point_in_any_poly(bx, by, faa_twy_polys_enu):
+                    continue
+                if any(math.hypot(bx - hx, by - hy) < 18.0 for _, hx, hy, _, _, _, _ in placed_twy_holds):
+                    continue
+                if any(math.hypot(bx - hx, by - hy) < 24.0 for hx, hy in placed_ils_holds):
+                    continue
+                placed_ils_holds.append((bx, by))
+                lx, ly = -ty, tx
+                left_d, right_d = probe_taxiway_bounds(bx, by, lx, ly)
+                bar = [(bx - lx * right_d, by - ly * right_d), (bx + lx * left_d, by + ly * left_d)]
+                emit_ils_ladder_marking(bar, ref_lat, ref_lon, icao, marking_lines, special_feats)
 
     if enh_strokes:
         marking_lines.append({
@@ -1891,10 +2291,189 @@ def process_airport(
         "stands": stand_feats,
         "labels": label_feats,
         "svs": svs_entry,
+        "runway_polys_ll": [[list(enu_to_ll(x, y, ref_lat, ref_lon)) for x, y in r] for r in runway_polys_enu],
     }
 
 
-def build_pmtiles(layer_docs: dict[str, list], work_dir: Path, out_pmtiles: Path) -> None:
+def emit_taxiway_shoulders_and_edges(
+    gpkg_path: Path,
+    layer_docs: dict[str, list],
+    runway_polys_by_icao: dict[str, list[list[tuple[float, float]]]],
+) -> None:
+    """Emit FAA AIM FIG 2-3-10 outer taxiway edge lines & perpendicular yellow shoulder stripes from dissolved SpatiaLite pavement."""
+    conn = sqlite3.connect(str(gpkg_path))
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(pavement)").fetchall()]
+    geom_col = "geom" if "geom" in cols else ("geometry" if "geometry" in cols else "GEOMETRY")
+    rows = conn.execute(
+        f"SELECT icao, kind, {geom_col} FROM pavement WHERE kind IN ('taxiway', 'apron', 'runway_fallback', 'stopway', 'emas', 'blastpad')"
+    ).fetchall()
+    conn.close()
+
+    by_icao_twy: dict[str, list[list[list[tuple[float, float]]]]] = {}
+    by_icao_excl: dict[str, list[list[tuple[float, float]]]] = {}
+    for icao_c, kind, blob in rows:
+        geom = decode_gpkg_geom(blob)
+        if geom is None:
+            continue
+        polys = [geom["coordinates"]] if geom["type"] == "Polygon" else (geom["coordinates"] if geom["type"] == "MultiPolygon" else [])
+        for poly in polys:
+            if not poly or not poly[0] or len(poly[0]) < 4:
+                continue
+            if kind == "taxiway":
+                by_icao_twy.setdefault(icao_c, []).append(poly)
+            else:
+                by_icao_excl.setdefault(icao_c, []).append(poly[0])
+
+    def _bbox_of(ring: list[tuple[float, float]]) -> tuple[float, float, float, float]:
+        xs = [p[0] for p in ring]
+        ys = [p[1] for p in ring]
+        return (min(xs), max(xs), min(ys), max(ys))
+
+    def _in_poly_bbox(x: float, y: float, items: list[tuple[tuple[float, float, float, float], list[tuple[float, float]]]]) -> bool:
+        for (x0, x1, y0, y1), ring in items:
+            if x0 <= x <= x1 and y0 <= y <= y1 and point_in_poly(x, y, ring):
+                return True
+        return False
+
+    def _near_excl(x: float, y: float, margin: float, excl_items: list[tuple[tuple[float, float, float, float], list[tuple[float, float]]]]) -> bool:
+        m2 = margin * margin
+        for (x0, x1, y0, y1), ring in excl_items:
+            if x < x0 - margin or x > x1 + margin or y < y0 - margin or y > y1 + margin:
+                continue
+            if point_in_poly(x, y, ring):
+                return True
+            for k in range(len(ring) - 1):
+                ax_, ay_ = ring[k]
+                bx_, by_ = ring[k + 1]
+                dx_, dy_ = bx_ - ax_, by_ - ay_
+                l2 = dx_ * dx_ + dy_ * dy_
+                t_ = 0.0 if l2 < 1e-9 else max(0.0, min(1.0, ((x - ax_) * dx_ + (y - ay_) * dy_) / l2))
+                if (x - (ax_ + t_ * dx_)) ** 2 + (y - (ay_ + t_ * dy_)) ** 2 <= m2:
+                    return True
+        return False
+
+    t_sh0 = time.monotonic()
+    for idx_c, (icao_c, twy_polys_ll) in enumerate(by_icao_twy.items(), 1):
+        if idx_c % 500 == 0:
+            log(f"  shoulder progress: {idx_c}/{len(by_icao_twy)} ({time.monotonic() - t_sh0:.1f}s)")
+        first_pt = twy_polys_ll[0][0][0]
+        ref_lon, ref_lat = first_pt[0], first_pt[1]
+        twy_ext_enu: list[tuple[tuple[float, float, float, float], list[tuple[float, float]]]] = []
+        all_rings_enu: list[list[tuple[float, float]]] = []
+        for poly in twy_polys_ll:
+            ext_enu = [ll_to_enu(p[1], p[0], ref_lat, ref_lon) for p in poly[0]]
+            twy_ext_enu.append((_bbox_of(ext_enu), ext_enu))
+            all_rings_enu.append(ext_enu)
+            for hole in poly[1:]:
+                if len(hole) >= 4:
+                    all_rings_enu.append([ll_to_enu(p[1], p[0], ref_lat, ref_lon) for p in hole])
+
+        excl_items: list[tuple[tuple[float, float, float, float], list[tuple[float, float]]]] = []
+        for r_ll in by_icao_excl.get(icao_c, []) + runway_polys_by_icao.get(icao_c, []):
+            r_enu = [ll_to_enu(p[1], p[0], ref_lat, ref_lon) for p in r_ll]
+            if len(r_enu) >= 3:
+                excl_items.append((_bbox_of(r_enu), r_enu))
+
+        for ring_enu in all_rings_enu:
+            if len(ring_enu) < 4:
+                continue
+            pts = ring_enu[:-1]
+            # Rotate ring to start on an excluded segment so closed rings don't split mid-curve
+            rot = 0
+            n_seg = len(pts)
+            excl_flags = []
+            for k in range(n_seg):
+                pa, pb = pts[k], pts[(k + 1) % n_seg]
+                mx, my = 0.5 * (pa[0] + pb[0]), 0.5 * (pa[1] + pb[1])
+                excl_flags.append(_near_excl(mx, my, 3.5, excl_items))
+            for k in range(n_seg):
+                if excl_flags[k]:
+                    rot = (k + 1) % n_seg
+                    break
+            pts_rot = pts[rot:] + pts[:rot]
+            flags_rot = excl_flags[rot:] + excl_flags[:rot]
+
+            runs: list[list[tuple[float, float]]] = []
+            cur_run: list[tuple[float, float]] = []
+            for k in range(n_seg):
+                if not flags_rot[k]:
+                    pa, pb = pts_rot[k], pts_rot[(k + 1) % n_seg]
+                    if not cur_run:
+                        cur_run = [pa, pb]
+                    else:
+                        cur_run.append(pb)
+                elif cur_run:
+                    runs.append(cur_run)
+                    cur_run = []
+            if cur_run:
+                runs.append(cur_run)
+
+            for run in runs:
+                rlen = polyline_length_enu(run)
+                if rlen < 12.0:
+                    continue
+                layer_docs["markings_line"].append({
+                    "geometry": {"type": "LineString", "coordinates": [list(enu_to_ll(q[0], q[1], ref_lat, ref_lon)) for q in run]},
+                    "properties": {"kind": "taxiway_edge", "icao": icao_c, "freq": "", "on_runway": 0, "chart_only": 0},
+                })
+                # Walk arc-length along outer edge and place AIM FIG 2-3-10 perpendicular yellow stripes
+                seg_meta = []
+                acc = 0.0
+                for si in range(len(run) - 1):
+                    pa, pb = run[si], run[si + 1]
+                    sl = math.hypot(pb[0] - pa[0], pb[1] - pa[1])
+                    if sl < 0.2:
+                        continue
+                    tx, ty = (pb[0] - pa[0]) / sl, (pb[1] - pa[1]) / sl
+                    nlx, nly = -ty, tx
+                    mx, my = 0.5 * (pa[0] + pb[0]), 0.5 * (pa[1] + pb[1])
+                    nx_out, ny_out = (-nlx, -nly) if _in_poly_bbox(mx + nlx * 1.1, my + nly * 1.1, twy_ext_enu) else (nlx, nly)
+                    seg_meta.append((acc, acc + sl, pa, tx, ty, nx_out, ny_out))
+                    acc += sl
+                if not seg_meta:
+                    continue
+                s_cur = 7.0
+                while s_cur <= acc - 5.0:
+                    chosen = None
+                    for idx_s, (a0, a1, pa, tx, ty, nx, ny) in enumerate(seg_meta):
+                        if a0 <= s_cur <= a1:
+                            chosen = (idx_s, a0, pa, tx, ty, nx, ny)
+                            break
+                    if chosen is None:
+                        break
+                    idx_s, a0, pa, tx, ty, nx, ny = chosen
+                    # Check curvature over neighboring segment to step 50 ft (15.2 m) on curves vs 100 ft (30.5 m) on tangents
+                    curved = False
+                    if idx_s + 1 < len(seg_meta):
+                        dot_n = max(-1.0, min(1.0, tx * seg_meta[idx_s + 1][3] + ty * seg_meta[idx_s + 1][4]))
+                        if dot_n < 0.978:
+                            curved = True
+                    ds = s_cur - a0
+                    px, py = pa[0] + tx * ds, pa[1] + ty * ds
+                    if not _near_excl(px + nx * 1.6, py + ny * 1.6, 1.5, excl_items) and not _in_poly_bbox(px + nx * 2.8, py + ny * 2.8, twy_ext_enu):
+                        hw = 0.455
+                        d_in, d_out = 0.25, 2.35
+                        qpts = [
+                            enu_to_ll(px - tx * hw + nx * d_in, py - ty * hw + ny * d_in, ref_lat, ref_lon),
+                            enu_to_ll(px + tx * hw + nx * d_in, py + ty * hw + ny * d_in, ref_lat, ref_lon),
+                            enu_to_ll(px + tx * hw + nx * d_out, py + ty * hw + ny * d_out, ref_lat, ref_lon),
+                            enu_to_ll(px - tx * hw + nx * d_out, py - ty * hw + ny * d_out, ref_lat, ref_lon),
+                        ]
+                        ring_ll = [[q[0], q[1]] for q in qpts]
+                        ring_ll.append(ring_ll[0])
+                        layer_docs["special"].append({
+                            "geometry": {"type": "Polygon", "coordinates": [ring_ll]},
+                            "properties": {"kind": "taxiway_shoulder_stripe", "icao": icao_c, "label": "", "cs_text": "", "chart_only": 0},
+                        })
+                    s_cur += 15.2 if curved else 30.5
+
+
+def build_pmtiles(
+    layer_docs: dict[str, list],
+    work_dir: Path,
+    out_pmtiles: Path,
+    runway_polys_by_icao: dict[str, list[list[tuple[float, float]]]],
+) -> None:
     if not shutil.which(OGR2OGR_BIN) and not Path(OGR2OGR_BIN).is_file():
         raise RuntimeError(f"ogr2ogr not found at {OGR2OGR_BIN}")
     gpkg_path = work_dir / "airport_surface.gpkg"
@@ -1940,7 +2519,7 @@ def build_pmtiles(layer_docs: dict[str, list], work_dir: Path, out_pmtiles: Path
             dissolved_sql = (
                 "SELECT icao, kind, ST_Union(ST_Buffer(geom, 0)) AS geom FROM raw_pave GROUP BY icao, kind "
                 "UNION ALL "
-                "SELECT icao, 'shoulder' AS kind, ST_Buffer(ST_Union(ST_Buffer(geom, 0)), 0.000036) AS geom "
+                "SELECT icao, 'shoulder' AS kind, ST_Buffer(ST_Union(ST_Buffer(geom, 0)), 0.000042) AS geom "
                 "FROM raw_pave WHERE kind='taxiway' GROUP BY icao"
             )
             cmd = [OGR2OGR_BIN, "-f", "GPKG"]
@@ -1948,6 +2527,8 @@ def build_pmtiles(layer_docs: dict[str, list], work_dir: Path, out_pmtiles: Path
                 cmd.extend(["-update", "-append"])
             cmd.extend(["-dialect", "sqlite", "-sql", dissolved_sql, "-nln", "pavement", "-nlt", "PROMOTE_TO_MULTI", str(gpkg_path), str(raw_gpkg)])
             subprocess.run(cmd, check=True)
+            log("Generating FAA AIM FIG 2-3-10 outer taxiway edge & shoulder stripe markings...")
+            emit_taxiway_shoulders_and_edges(gpkg_path, layer_docs, runway_polys_by_icao)
             continue
 
         cmd = [OGR2OGR_BIN, "-f", "GPKG"]
@@ -2033,22 +2614,29 @@ def main() -> int:
 
     ov_gpkg = sync_overture_airport_infra(ov_cache, args.overture_release, args.refresh_overture)
     ov_conn = sqlite3.connect(str(ov_gpkg))
-    nasr_rwys, nasr_freqs, nasr_coords, nasr_meta = load_nasr_data(cache_root, args.cycle)
+    nasr_rwys, nasr_freqs, nasr_coords, nasr_meta, nasr_ils = load_nasr_data(cache_root, args.cycle)
     for code, meta in nasr_meta.items():
         if meta["ownership"] in MILITARY_OWNERSHIP or meta["towered"] or (meta["has_hard"] and meta["longest_ft"] >= 3500.0):
             all_icaos.add(code)
 
     target_icaos = sorted({a.strip().upper() for a in args.airports.split(",") if a.strip()}) if args.airports.strip() else sorted(all_icaos)
+    log(f"Synthesizing {len(target_icaos)} target airports...")
+    t_syn0 = time.monotonic()
 
     layers = {k: [] for k in ("pavement", "markings_line", "special", "stands", "labels")}
     svs_airports: dict[str, dict] = {}
-    for icao in target_icaos:
-        res = process_airport(icao, faa_by_icao, ov_conn, nasr_rwys, nasr_freqs, nasr_coords, overrides)
+    runway_polys_by_icao: dict[str, list] = {}
+    for idx_a, icao in enumerate(target_icaos, 1):
+        if idx_a % 250 == 0:
+            log(f"  synth progress: {idx_a}/{len(target_icaos)} ({time.monotonic() - t_syn0:.1f}s)")
+        res = process_airport(icao, faa_by_icao, ov_conn, nasr_rwys, nasr_freqs, nasr_coords, nasr_meta, nasr_ils, overrides)
         layers["pavement"].extend(res["pavement"])
         layers["markings_line"].extend(res["marking_lines"])
         layers["special"].extend(res["special"])
         layers["stands"].extend(res["stands"])
         layers["labels"].extend(res["labels"])
+        if res["runway_polys_ll"]:
+            runway_polys_by_icao[icao] = res["runway_polys_ll"]
         if res["svs"] is not None:
             svs_airports[icao] = res["svs"]
     ov_conn.close()
@@ -2064,7 +2652,7 @@ def main() -> int:
         shutil.rmtree(work_dir)
     work_dir.mkdir(parents=True, exist_ok=True)
     pmtiles_path = out_dir / "airport_surface.pmtiles"
-    build_pmtiles(layers, work_dir, pmtiles_path)
+    build_pmtiles(layers, work_dir, pmtiles_path, runway_polys_by_icao)
     shutil.rmtree(work_dir, ignore_errors=True)
 
     sha = hashlib.sha256(pmtiles_path.read_bytes()).hexdigest()

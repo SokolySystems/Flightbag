@@ -216,11 +216,45 @@ def main() -> int:
     assert jfk_labels, "KJFK missing labels"
     jfk_twy = {f["properties"]["name"] for f in jfk_labels if f["properties"]["kind"] == "taxiway"}
     assert "G" in jfk_twy and "B" in jfk_twy, f"KJFK missing FAA G/B labels: {sorted(jfk_twy)[:15]}"
+    jfk_sp = query_pmtiles_features(pmtiles, "special", "icao='KJFK'")
+    assert any(f["properties"]["kind"] == "ils_hold_yellow_poly" for f in jfk_sp), "KJFK missing AIM FIG 2-3-16 ILS hold ladder"
+    assert sum(1 for f in jfk_sp if f["properties"]["kind"] == "taxiway_shoulder_stripe") >= 10, "KJFK missing AIM FIG 2-3-10 taxiway shoulder stripes"
+    jfk_holds_13r = [h for h in svs["airports"]["KJFK"]["hold_shorts"] if not h["on_runway"] and "13R" in h["rwy"]]
+    assert jfk_holds_13r, "KJFK missing 13R-31L hold-shorts"
+    # Verify ADG VI >= 82 m (280 ft = 85.34 m) setback from 13R-31L centerline
+    lat13r, lon13r = 40.64836133, -73.81671472
+    lat31l, lon31l = 40.62799441, -73.77178075
+    cos_j = math.cos(math.radians(40.64))
+    p0x, p0y = lon13r * 111320.0 * cos_j, lat13r * 111320.0
+    p1x, p1y = lon31l * 111320.0 * cos_j, lat31l * 111320.0
+    rl = math.hypot(p1x - p0x, p1y - p0y)
+    rux, ruy = (p1x - p0x) / rl, (p1y - p0y) / rl
+    md_zone_holds = []
+    for h in jfk_holds_13r:
+        mx = 0.5 * (h["lon0"] + h["lon1"]) * 111320.0 * cos_j
+        my = 0.5 * (h["lat0"] + h["lat1"]) * 111320.0
+        perp = abs((mx - p0x) * (-ruy) + (my - p0y) * rux)
+        assert perp >= 82.0, f"KJFK 13R-31L hold-short setback too close ({perp:.1f}m < 82m ADG VI 280ft): {h}"
+        if 40.6408 <= 0.5 * (h["lat0"] + h["lat1"]) <= 40.6442 and -73.8035 <= 0.5 * (h["lon0"] + h["lon1"]) <= -73.7995:
+            md_zone_holds.append(h)
+    assert len(md_zone_holds) >= 2, f"KJFK 13R-31L MD junction missing dual hold-shorts: {len(md_zone_holds)}"
+
+    # Check KWRI if included in build
+    if "KWRI" in svs["airports"]:
+        wri_labels = query_pmtiles_features(pmtiles, "labels", "icao='KWRI'")
+        wri_twy = [f["properties"]["name"] for f in wri_labels if f["properties"]["kind"] == "taxiway"]
+        assert "K" in wri_twy and "D" in wri_twy, f"KWRI missing K/D labels: {sorted(set(wri_twy))}"
+        assert wri_twy.count("L") >= 3 and wri_twy.count("H") >= 3, f"KWRI L/H labels not repeated: L={wri_twy.count('L')}, H={wri_twy.count('H')}"
+        wri_d_holds = [
+            h for h in svs["airports"]["KWRI"]["hold_shorts"]
+            if not h["on_runway"] and "6-24" in h["rwy"] and 40.021 <= 0.5 * (h["lat0"] + h["lat1"]) <= 40.027 and -74.578 <= 0.5 * (h["lon0"] + h["lon1"]) <= -74.568
+        ]
+        assert wri_d_holds, "KWRI taxiway D missing hold-short at RWY 06/24"
 
     print(
         f"OK: airport_surface verified (zero Gateway) — KEWR stands={len(kewr_stands)}, "
         f"chevs={len(chevs)}, twy_holds={len(kewr_twy_rwy)}, rwy_rwy_holds={len(kewr_rwy_rwy)}, "
-        f"hs1_holds={len(hs1_holds)}, KDOV_lines={len(kdov_ml)}"
+        f"hs1_holds={len(hs1_holds)}, KJFK_13R_holds={len(jfk_holds_13r)}, md_holds={len(md_zone_holds)}, KDOV_lines={len(kdov_ml)}"
     )
     return 0
 
