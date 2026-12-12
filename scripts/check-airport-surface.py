@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""
+Verify generated `airport_surface.pmtiles` and `airport_surface_svs.json`
+against spatial, FAA marking, and content invariants for KEWR, KJFK, 47N, KDOV.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+
+OGRINFO_BIN = os.environ.get("OGRINFO_BIN", "/opt/homebrew/bin/ogrinfo")
+
+
+def query_pmtiles_features(pmtiles: Path, layer: str, where: str) -> list[dict]:
+    cmd = [
+        OGRINFO_BIN, "-q", "-json", "-features", "-ro",
+        "-where", where,
+        str(pmtiles),
+        layer,
+    ]
+    res = subprocess.run(cmd, check=True, capture_output=True, text=True)
+    doc = json.loads(res.stdout)
+    out = []
+    for lyr in doc.get("layers", []):
+        out.extend(lyr.get("features", []))
+    return out
+
+
+def point_coords(geom: dict) -> tuple[float, float]:
+    if geom["type"] == "MultiPoint":
+        return geom["coordinates"][0][0], geom["coordinates"][0][1]
+    return geom["coordinates"][0], geom["coordinates"][1]
+
+
+def main() -> int:
+    repo_root = Path(__file__).resolve().parent.parent
+    p = argparse.ArgumentParser()
+    p.add_argument("--dist-dir", default=str(repo_root / "dist" / "cycles" / "2026-10-29"))
+    args = p.parse_args()
+
+    dist_dir = Path(args.dist_dir)
+    pmtiles = dist_dir / "airport_surface.pmtiles"
+    svs_json = dist_dir / "airport_surface_svs.json"
+    manifest_json = dist_dir / "airport_surface_manifest.json"
+    for req in (pmtiles, svs_json, manifest_json):
+        assert req.is_file(), f"missing artifact: {req}"
+
+    manifest = json.loads(manifest_json.read_text(encoding="utf-8"))
+    sources = manifest.get("sources") or {}
+    assert not any("gateway" in k.lower() for k in sources), f"Forbidden Gateway source in manifest: {sources}"
+    assert sources.get("overture_maps_release"), f"Missing overture_maps_release in manifest: {sources}"
+
+    svs = json.loads(svs_json.read_text(encoding="utf-8"))
+    for code in ("KEWR", "KIAD", "KADW", "KWAL", "47N", "KDOV"):
+        assert code in svs["airports"], f"{code} missing from airport_surface_svs.json"
+
+    kewr_svs = svs["airports"]["KEWR"]
+    assert len(kewr_svs["stopways"]) >= 4, f"KEWR stopways unexpected: {len(kewr_svs['stopways'])}"
+    kewr_rwy_rwy = [h for h in kewr_svs["hold_shorts"] if h["on_runway"]]
+    kewr_twy_rwy = [h for h in kewr_svs["hold_shorts"] if not h["on_runway"]]
+    assert len(kewr_twy_rwy) >= 12, f"KEWR twy-rwy holds too few: {len(kewr_twy_rwy)}"
+    assert len(kewr_rwy_rwy) >= 2, f"KEWR rwy-rwy holds too few: {len(kewr_rwy_rwy)}"
+    assert all((not h["sphps"]) and (not h["enhanced"]) for h in kewr_rwy_rwy), (
+        "Runway-runway hold-short must have NO SPHPS and NO enhanced centerline"
+    )
+    assert all(h["sphps"] for h in kewr_twy_rwy), "Taxiway-runway hold-short must include SPHPS"
+
+    # KEWR HS1 ROI hold-short count sanity (no duplicate stack on Z7)
+    hs1_holds = [
+        h for h in kewr_svs["hold_shorts"]
+        if 40.7010 <= h["lat0"] <= 40.7042 and -74.1665 <= h["lon0"] <= -74.1605
+    ]
+    assert 2 <= len(hs1_holds) <= 14, f"KEWR HS1 hold-short count abnormal: {len(hs1_holds)}"
+
+    # Check PMTiles layers
+    kewr_labels = query_pmtiles_features(pmtiles, "labels", "icao='KEWR'")
+    kewr_kinds = {f["properties"]["kind"] for f in kewr_labels}
+    assert "sphps" not in kewr_kinds, "Billboard point sphps must be retired in favor of ground-painted polygons"
+    for req_k in ("taxiway", "hotspot", "ramp_freq", "deice", "stand"):
+        assert req_k in kewr_kinds, f"KEWR labels missing kind={req_k}"
+
+    # Verify FAA AM_Taxiway naming: KEWR must have Z7 and ZERO ZA!
+    kewr_twy_names = [f["properties"]["name"] for f in kewr_labels if f["properties"]["kind"] == "taxiway"]
+    assert "Z7" in kewr_twy_names, f"KEWR missing FAA Z7 label: {sorted(set(kewr_twy_names))}"
+    assert "ZA" not in kewr_twy_names, "KEWR must NOT contain stale X-Plane ZA label!"
+
+    freqs = {f["properties"]["name"] for f in kewr_labels if f["properties"]["kind"] == "ramp_freq"}
+    for expected in ("123.85", "130.375", "132.45"):
+        assert expected in freqs, f"KEWR missing ramp frequency {expected}, got {freqs}"
+
+    hs = [f["properties"] for f in kewr_labels if f["properties"]["kind"] == "hotspot"]
+    assert any(h["name"] == "HS1" and "Zulu" in h.get("cs_text", "") for h in hs), f"KEWR HS1 missing/incomplete: {hs}"
+
+    kewr_stands = query_pmtiles_features(pmtiles, "stands", "icao='KEWR'")
+    assert len(kewr_stands) >= 80, f"KEWR stands count too low: {len(kewr_stands)}"
+
+    kewr_pave = query_pmtiles_features(pmtiles, "pavement", "icao='KEWR'")
+    pave_kinds = {f["properties"]["kind"] for f in kewr_pave}
+    assert "shoulder" in pave_kinds and "taxiway" in pave_kinds, f"KEWR pavement missing shoulder/taxiway: {pave_kinds}"
+
+    kewr_ml = query_pmtiles_features(pmtiles, "markings_line", "icao='KEWR'")
+    ml_kinds = {f["properties"]["kind"] for f in kewr_ml}
+    for req_ml in ("taxiway_centerline_primary", "taxiway_centerline_secondary", "apron_taxilane", "hold_short_solid", "hold_short_dash", "enhanced_centerline"):
+        assert req_ml in ml_kinds, f"KEWR markings_line missing {req_ml}: {ml_kinds}"
+
+    kewr_sp = query_pmtiles_features(pmtiles, "special", "icao='KEWR'")
+    sp_kinds = {f["properties"]["kind"] for f in kewr_sp}
+    for req_sp in ("stopway_chevron", "sphps_border", "sphps_bg", "sphps_glyph"):
+        assert req_sp in sp_kinds, f"KEWR special missing {req_sp}: {sp_kinds}"
+    chevs = [f for f in kewr_sp if f["properties"]["kind"] == "stopway_chevron"]
+    assert len(chevs) >= 8, f"KEWR filled stopway_chevron count too low: {len(chevs)}"
+    # Verify RWY 22R northern blastpad chevron apex points SOUTH-WEST (into runway, lower lat than trailing arms)
+    # and wings span >= 75% of blastpad width
+    import math
+    def merc_to_ll(pt):
+        lon = math.degrees(pt[0] / 6378137.0)
+        lat = math.degrees(2.0 * math.atan(math.exp(pt[1] / 6378137.0)) - math.pi / 2.0)
+        return lon, lat
+    north_chevs = []
+    north_spans = []
+    for f in chevs:
+        g = f["geometry"]
+        ring = g["coordinates"][0][0] if g["type"] == "MultiPolygon" else g["coordinates"][0]
+        if len(ring) < 6:
+            continue
+        alon, alat = merc_to_ll(ring[0])
+        lats = [merc_to_ll(p)[1] for p in ring]
+        lons = [merc_to_ll(p)[0] for p in ring]
+        if alat > 40.7025 and -74.164 < alon < -74.160:
+            # Verify apex sits closer to runway (south/lower lat) than trailing wing tips
+            assert min(lats) < max(lats) - 0.0001 and alat < sum(lats) / len(lats), (
+                f"KEWR 22R chevron apex {alat} must point INTO runway (centroid lat {sum(lats)/len(lats)})!"
+            )
+            span_m = math.hypot((max(lons) - min(lons)) * 111320.0 * math.cos(math.radians(alat)), (max(lats) - min(lats)) * 111320.0)
+            north_spans.append(span_m)
+            north_chevs.append(alat)
+    assert north_chevs, "KEWR 22R north blastpad missing chevrons"
+    assert max(north_spans) >= 34.0, f"KEWR 22R chevrons do not reach near stopway edges: max span={max(north_spans):.1f}m"
+
+    # KIAD: zero Gateway '1C-CAT_' / '1C-APCH' SPHPS leakage + ground-painted SPHPS present
+    iad_sp = query_pmtiles_features(pmtiles, "special", "icao='KIAD'")
+    iad_sphps = [f["properties"]["label"] for f in iad_sp if f["properties"]["kind"] == "sphps_bg"]
+    assert iad_sphps, "KIAD missing ground-painted sphps_bg"
+    assert any(f["properties"]["kind"] == "sphps_glyph" for f in iad_sp), "KIAD missing ground-painted sphps_glyph"
+    assert not any("CAT" in n or "APCH" in n for n in iad_sphps), f"KIAD leaked Gateway CAT/APCH sign: {iad_sphps}"
+
+    # Military & Government coverage: KADW & KWAL
+    for mil in ("KADW", "KWAL"):
+        mp = query_pmtiles_features(pmtiles, "pavement", f"icao='{mil}'")
+        assert any(f["properties"]["kind"] == "taxiway" for f in mp), f"{mil} missing taxiway pavement"
+        assert any(f["properties"]["kind"] == "runway_fallback" for f in mp), f"{mil} missing NASR runway_fallback"
+        mml = query_pmtiles_features(pmtiles, "markings_line", f"icao='{mil}'")
+        assert any(f["properties"]["kind"] == "taxiway_centerline_primary" for f in mml), f"{mil} missing taxiway_centerline_primary"
+        assert any(f["properties"]["kind"] == "hold_short_solid" for f in mml), f"{mil} missing hold_short_solid"
+        msp = query_pmtiles_features(pmtiles, "special", f"icao='{mil}'")
+        assert any(f["properties"]["kind"] == "sphps_bg" for f in msp), f"{mil} missing ground-painted sphps_bg"
+
+    # Check 47N & KDOV
+    n47_lines = query_pmtiles_features(pmtiles, "markings_line", "icao='47N'")
+    assert any(f["properties"]["kind"] == "taxiway_centerline_primary" for f in n47_lines), "47N missing taxiway_centerline_primary"
+    n47_holds = [h for h in svs["airports"]["47N"]["hold_shorts"] if not h["on_runway"]]
+    assert n47_holds, "47N missing hold-shorts"
+    for h in n47_holds:
+        hl_m = math.hypot((h["lon1"] - h["lon0"]) * 111320.0 * math.cos(math.radians(h["lat0"])), (h["lat1"] - h["lat0"]) * 111320.0)
+        assert hl_m <= 14.0, f"47N narrow taxiway hold-short bar overhung pavement edge: {hl_m:.1f}m"
+    n47_sp = query_pmtiles_features(pmtiles, "special", "icao='47N'")
+    assert any(f["properties"]["kind"] == "sphps_bg" for f in n47_sp) and any(f["properties"]["kind"] == "sphps_glyph" for f in n47_sp), "47N missing ground-painted SPHPS"
+    n47_pave = query_pmtiles_features(pmtiles, "pavement", "icao='47N'")
+    assert any(f["properties"]["kind"] == "taxiway" for f in n47_pave), "47N missing taxiway pavement"
+    kdov_ml = query_pmtiles_features(pmtiles, "markings_line", "icao='KDOV'")
+    assert any(f["properties"]["kind"] == "hold_short_solid" for f in kdov_ml), "KDOV missing Pattern A hold-short"
+
+    # Check KJFK
+    jfk_labels = query_pmtiles_features(pmtiles, "labels", "icao='KJFK'")
+    assert jfk_labels, "KJFK missing labels"
+    jfk_twy = {f["properties"]["name"] for f in jfk_labels if f["properties"]["kind"] == "taxiway"}
+    assert "G" in jfk_twy and "B" in jfk_twy, f"KJFK missing FAA G/B labels: {sorted(jfk_twy)[:15]}"
+
+    print(
+        f"OK: airport_surface verified (zero Gateway) — KEWR stands={len(kewr_stands)}, "
+        f"chevs={len(chevs)}, twy_holds={len(kewr_twy_rwy)}, rwy_rwy_holds={len(kewr_rwy_rwy)}, "
+        f"hs1_holds={len(hs1_holds)}, KDOV_lines={len(kdov_ml)}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
