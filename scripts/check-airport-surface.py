@@ -153,16 +153,20 @@ def main() -> int:
         lat = math.degrees(2.0 * math.atan(math.exp(pt[1] / 6378137.0)) - math.pi / 2.0)
         return lon, lat
     north_chevs = []
+    north_partial = 0
     north_spans = []
     for f in chevs:
         g = f["geometry"]
         ring = g["coordinates"][0][0] if g["type"] == "MultiPolygon" else g["coordinates"][0]
-        if len(ring) < 6:
-            continue
-        alon, alat = merc_to_ll(ring[0])
         lats = [merc_to_ll(p)[1] for p in ring]
         lons = [merc_to_ll(p)[0] for p in ring]
+        alon, alat = merc_to_ll(ring[0])
         if alat > 40.7025 and -74.164 < alon < -74.160:
+            if len(ring) in (4, 5):
+                north_partial += 1
+                continue
+            if len(ring) < 6:
+                continue
             # Verify apex sits closer to runway (south/lower lat) than trailing wing tips
             assert min(lats) < max(lats) - 0.0001 and alat < sum(lats) / len(lats), (
                 f"KEWR 22R chevron apex {alat} must point INTO runway (centroid lat {sum(lats)/len(lats)})!"
@@ -170,7 +174,8 @@ def main() -> int:
             span_m = math.hypot((max(lons) - min(lons)) * 111320.0 * math.cos(math.radians(alat)), (max(lats) - min(lats)) * 111320.0)
             north_spans.append(span_m)
             north_chevs.append(alat)
-    assert north_chevs, "KEWR 22R north blastpad missing chevrons"
+    assert len(north_chevs) >= 3, f"KEWR 22R north blastpad missing full 6-vertex chevrons: {len(north_chevs)}"
+    assert north_partial >= 2, f"KEWR 22R north blastpad missing partial corner legs / demarcation bar: {north_partial}"
     assert max(north_spans) >= 34.0, f"KEWR 22R chevrons do not reach near stopway edges: max span={max(north_spans):.1f}m"
 
     # KIAD: zero Gateway '1C-CAT_' / '1C-APCH' SPHPS leakage + ground-painted SPHPS present

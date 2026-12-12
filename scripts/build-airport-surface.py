@@ -402,7 +402,7 @@ def load_nasr_data(cache_root: Path, cycle: str) -> tuple[dict, dict, dict, dict
                             if hard:
                                 apt_meta[icao]["has_hard"] = True
                         if icao and rwy_id:
-                            runways_by_site.setdefault(icao, {})[rwy_id] = {"width_m": w_m, "ends": {}, "hard": hard}
+                            runways_by_site.setdefault(icao, {})[rwy_id] = {"width_m": w_m, "ends": {}, "disp": {}, "hard": hard}
             if "APT_RWY_END.csv" in inner.namelist():
                 with io.TextIOWrapper(inner.open("APT_RWY_END.csv"), encoding="utf-8", errors="replace") as f:
                     for row in csv.DictReader(f):
@@ -412,8 +412,13 @@ def load_nasr_data(cache_root: Path, cycle: str) -> tuple[dict, dict, dict, dict
                         end_id = (row.get("RWY_END_ID") or "").strip()
                         lat = dms_to_deg(row.get("LAT_DECIMAL") or "")
                         lon = dms_to_deg(row.get("LONG_DECIMAL") or "")
+                        try:
+                            disp_m = float(row.get("DISPLACED_THR_LEN") or 0) * 0.3048
+                        except Exception:
+                            disp_m = 0.0
                         if icao in runways_by_site and rwy_id in runways_by_site[icao] and lat and lon:
                             runways_by_site[icao][rwy_id]["ends"][end_id] = (lat, lon)
+                            runways_by_site[icao][rwy_id].setdefault("disp", {})[end_id] = disp_m
             if "FRQ.csv" in inner.namelist():
                 with io.TextIOWrapper(inner.open("FRQ.csv"), encoding="utf-8", errors="replace") as f:
                     for row in csv.DictReader(f):
@@ -1178,10 +1183,12 @@ def process_airport(
         w_m = max(rinfo["width_m"], 22.0)
         rect = oriented_rect_enu(0.5 * (p1[0] + p2[0]), 0.5 * (p1[1] + p2[1]), ux, uy, length * 0.5 + 2.0, w_m * 0.5 + 2.5)
         runway_polys_enu.append(rect)
+        disp_map = rinfo.get("disp") or {}
         runway_axes_enu.append({
             "name": rname,
             "p1": p1, "p2": p2, "ux": ux, "uy": uy, "len": length, "w": w_m,
             "end1": end1.upper(), "end2": end2.upper(),
+            "disp1_m": float(disp_map.get(end1, 0.0)), "disp2_m": float(disp_map.get(end2, 0.0)),
         })
 
     # 2. Authoritative FAA Pavement + Stopways/Blastpads + Filled FAA AC 150/5340-1M Chevrons
@@ -1240,7 +1247,8 @@ def process_airport(
     add_faa_polys("AM_Special_Movement", lambda p: "island" if str(p.get("MOVE_TYPE")) == "03" else None)
     add_faa_polys("AM_Stopway", lambda p: {"01": "stopway", "02": "emas", "03": "blastpad"}.get(str(p.get("STP_TYPE")), "stopway"))
 
-    # Crisp Filled 6-Vertex FAA AC 150/5340-1M §3.5 / Fig 3-2 Chevrons extending to stopway edge, pointing INTO runway threshold
+    # Crisp FAA AIM §2-3-3 (FIG 2-3-6 / FIG 2-3-7) & AC 150/5340-1M §2.10 / Fig A-9 Chevrons & Demarcation Bars
+    stopway_groups: dict[tuple[int, int], list[dict]] = {}
     for feat in faa_by_icao.get("AM_Stopway", {}).get(icao, []):
         g = feat["geometry"]
         polys = [g["coordinates"]] if g["type"] == "Polygon" else g["coordinates"]
@@ -1252,59 +1260,161 @@ def process_airport(
             cy = sum(p[1] for p in ring_enu) / len(ring_enu)
             best_end = None
             best_d = 450.0
-            for ax in runway_axes_enu:
+            for ax_idx, ax in enumerate(runway_axes_enu):
                 # `fwd` points INTO the runway from each threshold end
-                for end_pt, fwd_dir in ((ax["p1"], (ax["ux"], ax["uy"])), (ax["p2"], (-ax["ux"], -ax["uy"]))):
+                for end_slot, end_pt, fwd_dir, disp_m in (
+                    (0, ax["p1"], (ax["ux"], ax["uy"]), ax.get("disp1_m", 0.0)),
+                    (1, ax["p2"], (-ax["ux"], -ax["uy"]), ax.get("disp2_m", 0.0)),
+                ):
                     d = math.hypot(cx - end_pt[0], cy - end_pt[1])
                     if d < best_d:
                         best_d = d
-                        best_end = (end_pt, fwd_dir, ax["w"])
+                        best_end = (ax_idx, end_slot, end_pt, fwd_dir, disp_m)
             if best_end is None:
                 continue
-            end_pt, (fx, fy), rw_w = best_end
-            rx, ry = fy, -fx  # orthogonal right axis
-            a_vals = [(p[0] - end_pt[0]) * fx + (p[1] - end_pt[1]) * fy for p in ring_enu]
-            r_vals = [(p[0] - end_pt[0]) * rx + (p[1] - end_pt[1]) * ry for p in ring_enu]
-            min_a, max_a = min(a_vals), max(a_vals)
-            min_r, max_r = min(r_vals), max(r_vals)
-            if max_a - min_a < 10.0 or max_r - min_r < 8.0:
+            ax_idx, end_slot, end_pt, (fx, fy), disp_m = best_end
+            rx, ry = fy, -fx
+            ring_ar = [((p[0] - end_pt[0]) * fx + (p[1] - end_pt[1]) * fy, (p[0] - end_pt[0]) * rx + (p[1] - end_pt[1]) * ry) for p in ring_enu]
+            min_a = min(p[0] for p in ring_ar)
+            max_a = max(p[0] for p in ring_ar)
+            min_r = min(p[1] for p in ring_ar)
+            max_r = max(p[1] for p in ring_ar)
+            if max_a - min_a < 8.0 or max_r - min_r < 8.0:
                 continue
+            stopway_groups.setdefault((ax_idx, end_slot), []).append({
+                "end_pt": end_pt, "fx": fx, "fy": fy, "rx": rx, "ry": ry, "disp_m": disp_m,
+                "ring_enu": ring_enu, "ring_ar": ring_ar,
+                "min_a": min_a, "max_a": max_a, "min_r": min_r, "max_r": max_r,
+            })
+
+    def _poly_edge_dist_2d(px: float, py: float, poly_ar: list[tuple[float, float]]) -> float:
+        best_d2 = 1e18
+        for k in range(len(poly_ar) - 1):
+            ax_, ay_ = poly_ar[k]
+            bx_, by_ = poly_ar[k + 1]
+            dx_, dy_ = bx_ - ax_, by_ - ay_
+            l2 = dx_ * dx_ + dy_ * dy_
+            t_ = 0.0 if l2 < 1e-9 else max(0.0, min(1.0, ((px - ax_) * dx_ + (py - ay_) * dy_) / l2))
+            best_d2 = min(best_d2, (px - (ax_ + t_ * dx_)) ** 2 + (py - (ay_ + t_ * dy_)) ** 2)
+        return math.sqrt(best_d2)
+
+    def _safe_leg_s(apex_a: float, center_r: float, hb: float, s_max: float, sign_r: float, clip_a0: float, clip_a1: float, ring_ar: list[tuple[float, float]], inset_m: float) -> float:
+        def _tips_ok(s_val: float) -> bool:
+            for a_off, r_off in ((0.5 * hb, 0.5 * hb), (-0.5 * hb, -0.5 * hb)):
+                ta = apex_a - s_val + a_off
+                tr = center_r + sign_r * (s_val + r_off)
+                if ta > clip_a1 - 0.5 or ta < clip_a0 + 0.5:
+                    continue
+                if not point_in_poly(ta, tr, ring_ar) or _poly_edge_dist_2d(ta, tr, ring_ar) < inset_m:
+                    return False
+            return True
+        if _tips_ok(s_max):
+            return s_max
+        lo = max(0.5, (apex_a - clip_a1) + hb + 1.0) if apex_a > clip_a1 else 0.5
+        if lo >= s_max or not _tips_ok(lo):
+            lo = 0.5
+        hi = s_max
+        for _ in range(12):
+            mid = 0.5 * (lo + hi)
+            if _tips_ok(mid):
+                lo = mid
+            else:
+                hi = mid
+        return lo
+
+    for grp_items in stopway_groups.values():
+        group_max_a = max(it["max_a"] for it in grp_items)
+        group_min_a = min(it["min_a"] for it in grp_items)
+        group_total_len = group_max_a - group_min_a
+        group_w = max(it["max_r"] - it["min_r"] for it in grp_items)
+        # AC 150/5340-1M §2.10: 100 ft (30.48 m) when >= 250 ft (76.2 m); 50 ft (15.24 m) for shorter areas
+        if group_total_len >= 76.2 and group_w >= 30.0:
+            step_a = 30.48
+        elif group_total_len >= 38.0:
+            step_a = 15.24
+        else:
+            step_a = 10.0
+
+        for it in grp_items:
+            end_pt = it["end_pt"]
+            fx, fy, rx, ry = it["fx"], it["fy"], it["rx"], it["ry"]
+            ring_enu, ring_ar = it["ring_enu"], it["ring_ar"]
+            min_a, max_a, min_r, max_r = it["min_a"], it["max_a"], it["min_r"], it["max_r"]
+            pad_w = max_r - min_r
             center_r = 0.5 * (min_r + max_r)
-            edge_pad_r = 0.65
-            edge_pad_a = 0.85
-            clip_r0, clip_r1 = min_r + edge_pad_r, max_r - edge_pad_r
-            clip_a0, clip_a1 = min_a + edge_pad_a, max_a - edge_pad_a
-            # Wings span full inset blastpad width so chevrons reach near perimeter border
-            chev_hw = max(4.0, 0.5 * (clip_r1 - clip_r0))
-            half_band = 0.64  # ~0.91 m (3.0 ft) FAA AC 150/5340-1M §3.5 perpendicular chevron band
-            step_a = 15.2 if (max_r - min_r) >= 28.0 else 10.5
-            apex_a = max_a - 3.2
+            perp_w = max(0.91, min(2.65, pad_w * 0.040))
+            hb = 0.5 * perp_w * math.sqrt(2.0)
+            side_margin = min(0.95, max(0.45, pad_w * 0.015))
+            arm_r = max(3.0, 0.5 * pad_w - side_margin)
+            s_nom = max(1.0, arm_r - 0.5 * hb)
+
+            def _emit_ar_poly(poly_ar: list[tuple[float, float]], rotate_to_apex: bool = False) -> None:
+                if len(poly_ar) < 3 or abs(poly_area_2d(poly_ar)) < 1.5:
+                    return
+                if rotate_to_apex:
+                    apex_idx = max(range(len(poly_ar)), key=lambda k: poly_ar[k][0])
+                    poly_ar = poly_ar[apex_idx:] + poly_ar[:apex_idx]
+                mc_a = sum(p[0] for p in poly_ar) / len(poly_ar)
+                mc_r = sum(p[1] for p in poly_ar) / len(poly_ar)
+                if not point_in_poly(mc_a, mc_r, ring_ar):
+                    return
+                ring_ll = [list(enu_to_ll(end_pt[0] + fx * pa + rx * pr, end_pt[1] + fy * pa + ry * pr, ref_lat, ref_lon)) for pa, pr in poly_ar]
+                ring_ll.append(ring_ll[0])
+                special_feats.append({
+                    "geometry": {"type": "Polygon", "coordinates": [ring_ll]},
+                    "properties": {"kind": "stopway_chevron", "icao": icao, "label": "", "cs_text": "", "chart_only": 0},
+                })
+
+            # AIM FIG 2-3-6: 3 ft (1.0 m) yellow demarcation bar at runway-most edge preceding displaced threshold
+            clip_a0, clip_a1 = min_a, max_a
+            if it["disp_m"] > 1.0 and abs(max_a - group_max_a) <= 2.5:
+                bar_mid_a = max_a - 0.5
+                rs_cross = []
+                for k in range(len(ring_ar) - 1):
+                    a1_, r1_ = ring_ar[k]
+                    a2_, r2_ = ring_ar[k + 1]
+                    if (a1_ <= bar_mid_a <= a2_) or (a2_ <= bar_mid_a <= a1_):
+                        if abs(a2_ - a1_) > 1e-6:
+                            rs_cross.append(r1_ + (bar_mid_a - a1_) / (a2_ - a1_) * (r2_ - r1_))
+                br0 = (min(rs_cross) + 0.3) if len(rs_cross) >= 2 else (min_r + 0.3)
+                br1 = (max(rs_cross) - 0.3) if len(rs_cross) >= 2 else (max_r - 0.3)
+                if br1 - br0 >= 4.0:
+                    _emit_ar_poly([(max_a - 1.0, br0), (max_a, br0), (max_a, br1), (max_a - 1.0, br1)])
+                clip_a1 = max_a - 1.0
+
+            apex_a = group_max_a + 0.5 * step_a
             c_idx = 0
-            while apex_a > clip_a0 + 2.5 and c_idx < 16:
-                raw_poly = [
-                    (apex_a + half_band, center_r),
-                    (apex_a - chev_hw + half_band, center_r + chev_hw),
-                    (apex_a - chev_hw - half_band, center_r + chev_hw),
-                    (apex_a - half_band, center_r),
-                    (apex_a - chev_hw - half_band, center_r - chev_hw),
-                    (apex_a - chev_hw + half_band, center_r - chev_hw),
-                ]
-                clipped = clip_poly_rect_2d(raw_poly, clip_a0, clip_a1, clip_r0, clip_r1)
-                if len(clipped) >= 3 and abs(poly_area_2d(clipped)) >= 2.0:
-                    mc_a = sum(p[0] for p in clipped) / len(clipped)
-                    mc_r = sum(p[1] for p in clipped) / len(clipped)
-                    mx = end_pt[0] + fx * mc_a + rx * mc_r
-                    my = end_pt[1] + fy * mc_a + ry * mc_r
-                    if point_in_poly(mx, my, ring_enu):
-                        ring_ll = [
-                            list(enu_to_ll(end_pt[0] + fx * pa + rx * pr, end_pt[1] + fy * pa + ry * pr, ref_lat, ref_lon))
-                            for pa, pr in clipped
+            while apex_a >= clip_a0 + 6.0 and c_idx < 24:
+                s_r = _safe_leg_s(apex_a, center_r, hb, s_nom, 1.0, clip_a0, clip_a1, ring_ar, min(0.65, side_margin * 0.8))
+                s_l = _safe_leg_s(apex_a, center_r, hb, s_nom, -1.0, clip_a0, clip_a1, ring_ar, min(0.65, side_margin * 0.8))
+                if apex_a + hb <= clip_a1 + 0.05 and apex_a - hb >= clip_a0 - 0.05 and s_r >= 2.0 and s_l >= 2.0:
+                    raw_v = [
+                        (apex_a + hb, center_r),
+                        (apex_a - s_r + 0.5 * hb, center_r + s_r + 0.5 * hb),
+                        (apex_a - s_r - 0.5 * hb, center_r + s_r - 0.5 * hb),
+                        (apex_a - hb, center_r),
+                        (apex_a - s_l - 0.5 * hb, center_r - s_l + 0.5 * hb),
+                        (apex_a - s_l + 0.5 * hb, center_r - s_l - 0.5 * hb),
+                    ]
+                    clipped = clip_poly_rect_2d(raw_v, clip_a0, clip_a1, -1e9, 1e9)
+                    _emit_ar_poly(clipped, rotate_to_apex=True)
+                else:
+                    if s_r >= 2.0:
+                        quad_r = [
+                            (apex_a + hb, center_r),
+                            (apex_a - s_r + 0.5 * hb, center_r + s_r + 0.5 * hb),
+                            (apex_a - s_r - 0.5 * hb, center_r + s_r - 0.5 * hb),
+                            (apex_a - hb, center_r),
                         ]
-                        ring_ll.append(ring_ll[0])
-                        special_feats.append({
-                            "geometry": {"type": "Polygon", "coordinates": [ring_ll]},
-                            "properties": {"kind": "stopway_chevron", "icao": icao, "label": "", "cs_text": "", "chart_only": 0},
-                        })
+                        _emit_ar_poly(clip_poly_rect_2d(quad_r, clip_a0, clip_a1, -1e9, 1e9))
+                    if s_l >= 2.0:
+                        quad_l = [
+                            (apex_a + hb, center_r),
+                            (apex_a - hb, center_r),
+                            (apex_a - s_l - 0.5 * hb, center_r - s_l + 0.5 * hb),
+                            (apex_a - s_l + 0.5 * hb, center_r - s_l - 0.5 * hb),
+                        ]
+                        _emit_ar_poly(clip_poly_rect_2d(quad_l, clip_a0, clip_a1, -1e9, 1e9))
                 apex_a -= step_a
                 c_idx += 1
 
