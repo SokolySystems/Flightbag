@@ -74,7 +74,8 @@ fn fixture_encodes_byte_for_byte_like_the_reference_builder() {
     let parsed = flightbag_core::waypoints::SimWptIndex::from_bytes(&encoded).unwrap();
     assert_eq!(parsed.format_version(), 2);
     assert_eq!(parsed.record_count(), compiled.records.len());
-    assert!(!parsed.search_prefix("KDOV", 8).is_empty() || parsed.record_count() == 37);
+    assert!(!parsed.search_prefix("KDOV", 8).is_empty() || parsed.record_count() == 36);
+    assert!(parsed.search_prefix("EWR", 8).is_empty(), "VOT test facilities must be excluded");
     drop(fs::remove_dir_all(dir));
 }
 
@@ -119,9 +120,9 @@ fn fixture_counts_and_order() {
         compiled.counts,
         WaypointsCounts {
             airports: 11,
-            navaids: 10,
+            navaids: 9,
             fixes: 16,
-            total: 37
+            total: 36
         }
     );
     let keys: Vec<_> = compiled
@@ -237,7 +238,7 @@ fn writes_simwpt02_pack_with_sidecar_and_manifest() {
     assert_eq!(bytes, GOLDEN);
     assert_eq!(&bytes[0..8], b"SIMWPT02");
     assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 2);
-    assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 37);
+    assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 36);
     assert_eq!(published.authority, "faa_nasr_waypoints");
     assert_eq!(published.waypoints_binary.size_bytes, bytes.len() as u64);
     assert!(dir.join("nasr_waypoints.bin.sha256").is_file());

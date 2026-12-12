@@ -19,7 +19,7 @@ pub(super) fn classify_navaid(nav_type: &str) -> Option<u8> {
         Some(KIND_VORTAC)
     } else if upper.contains("VOR/DME") || upper.contains("VORDME") {
         Some(KIND_VORDME)
-    } else if upper == "VOR" || upper == "VOT" {
+    } else if upper == "VOR" {
         Some(KIND_VOR)
     } else if upper.contains("NDB/DME") || upper.contains("NDB-DME") {
         Some(KIND_NDB_DME)
