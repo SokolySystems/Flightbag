@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -109,13 +110,44 @@ def main() -> int:
 
     kewr_sp = query_pmtiles_features(pmtiles, "special", "icao='KEWR'")
     sp_kinds = {f["properties"]["kind"] for f in kewr_sp}
-    for req_sp in ("stopway_chevron", "sphps_border", "sphps_bg", "sphps_glyph"):
+    for req_sp in (
+        "stopway_chevron",
+        "sphps_border", "sphps_bg", "sphps_glyph",
+        "hold_short_backing_poly", "hold_short_solid_poly", "hold_short_dash_poly",
+    ):
         assert req_sp in sp_kinds, f"KEWR special missing {req_sp}: {sp_kinds}"
+    # Verify bilateral SPHPS pairs on the same hold-short have matching heights
+    sphps_boxes = []
+    for f in kewr_sp:
+        if f["properties"]["kind"] != "sphps_bg":
+            continue
+        g = f["geometry"]
+        ring = g["coordinates"][0][0] if g["type"] == "MultiPolygon" else g["coordinates"][0]
+        if len(ring) < 4:
+            continue
+        edges = [
+            math.hypot(ring[(k + 1) % 4][0] - ring[k][0], ring[(k + 1) % 4][1] - ring[k][1])
+            for k in range(4)
+        ]
+        # Ignore thin tile-boundary sliver clips; check box height (= shorter side = char_h * 1.38)
+        cx = sum(p[0] for p in ring[:-1]) / len(ring[:-1])
+        cy = sum(p[1] for p in ring[:-1]) / len(ring[:-1])
+        dx, dy = ring[1][0] - ring[0][0], ring[1][1] - ring[0][1]
+        el = math.hypot(dx, dy)
+        ux, uy = (dx / el, dy / el) if el > 1e-6 else (1.0, 0.0)
+        sphps_boxes.append((f["properties"]["label"], cx, cy, min(edges), max(edges), ux, uy))
+    for i in range(len(sphps_boxes)):
+        for j in range(i + 1, len(sphps_boxes)):
+            lbl_i, xi, yi, hi, wi, uxi, uyi = sphps_boxes[i]
+            lbl_j, xj, yj, hj, wj, uxj, uyj = sphps_boxes[j]
+            if lbl_i == lbl_j and wi >= 7.0 and wj >= 7.0 and math.hypot(xi - xj, yi - yj) <= 22.0:
+                if abs(uxi * uxj + uyi * uyj) > 0.96 or abs(uxi * uyj - uyi * uxj) > 0.96:
+                    ratio = max(hi, hj) / max(1e-6, min(hi, hj))
+                    assert ratio <= 1.08, f"KEWR bilateral SPHPS '{lbl_i}' mismatched heights: {hi:.2f} vs {hj:.2f} (ratio={ratio:.2f})"
     chevs = [f for f in kewr_sp if f["properties"]["kind"] == "stopway_chevron"]
     assert len(chevs) >= 8, f"KEWR filled stopway_chevron count too low: {len(chevs)}"
     # Verify RWY 22R northern blastpad chevron apex points SOUTH-WEST (into runway, lower lat than trailing arms)
     # and wings span >= 75% of blastpad width
-    import math
     def merc_to_ll(pt):
         lon = math.degrees(pt[0] / 6378137.0)
         lat = math.degrees(2.0 * math.atan(math.exp(pt[1] / 6378137.0)) - math.pi / 2.0)

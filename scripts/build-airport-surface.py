@@ -617,14 +617,28 @@ def emit_ground_sphps(
     norm_w = sum(char_widths) + gap_u * max(0, len(chars) - 1) + 2.0 * pad_u
     norm_h = 1.0 + 2.0 * pad_v
     border_d = 0.38  # Dimension D: 15 in (0.38 m) black border, never reduced per Table D-1
-    a_top = 2.55     # Hold-short bar center -> top of red box (preserves crisp asphalt gap behind Pattern A bar)
+    a_top = 2.75     # Hold-short bar center -> top of red box (~1.0m asphalt gap behind -1.38m Pattern A backing)
 
     target_h = 3.20 if bar_len >= 22.9 else (2.60 if bar_len >= 15.0 else 1.95)
-    candidates = [("L", left_d)]
-    if bar_len >= 22.0 and right_d >= 7.5:
-        candidates.append(("R", right_d))
-    elif left_d < 5.5 and right_d > left_d + 1.5:
-        candidates = [("R", right_d), ("L", left_d)]
+    can_bilateral = bar_len >= 22.0 and left_d >= 7.5 and right_d >= 7.5
+    chosen_specs: list[tuple[str, float, float]] = []  # (side, char_h, b_gap)
+    if can_bilateral:
+        min_avail = min(left_d, right_d)
+        shared_b = 1.20 if min_avail >= 8.5 else 0.91
+        shared_max_w = min_avail - shared_b - border_d - 0.25
+        shared_h = min(target_h, shared_max_w / norm_w) if shared_max_w >= 2.2 else 0.0
+        if shared_h >= 1.80:
+            chosen_specs = [("L", shared_h, shared_b), ("R", shared_h, shared_b)]
+
+    if not chosen_specs:
+        single_candidates = [("R", right_d), ("L", left_d)] if (left_d < 5.5 and right_d > left_d + 1.5) else [("L", left_d)]
+        for side, side_avail in single_candidates:
+            b_gap = 1.20 if side_avail >= 8.5 else 0.78
+            max_box_w = side_avail - b_gap - border_d - 0.20
+            if max_box_w >= 2.2:
+                chosen_h = max(1.05, min(target_h, max_box_w / norm_w))
+                chosen_specs = [(side, chosen_h, b_gap)]
+                break
 
     def to_ll(u: float, v: float) -> list[float]:
         ex = bx + rx * u + fx * v
@@ -636,15 +650,7 @@ def emit_ground_sphps(
         p0 = to_ll(u0, v0)
         return [p0, to_ll(u1, v0), to_ll(u1, v1), to_ll(u0, v1), p0]
 
-    placed_count = 0
-    for side, side_avail in candidates:
-        if side == "R" and placed_count == 0 and bar_len >= 22.0 and left_d >= 6.0:
-            pass
-        b_gap = 1.20 if side_avail >= 8.5 else 0.78  # Dimension B from centerline to red box near edge
-        max_box_w = side_avail - b_gap - border_d - 0.20
-        if max_box_w < 2.2:
-            continue
-        char_h = max(1.05, min(target_h, max_box_w / norm_w))
+    for side, char_h, b_gap in chosen_specs:
         box_w = char_h * norm_w
         box_h = char_h * norm_h
         if side == "L":
@@ -669,7 +675,6 @@ def emit_ground_sphps(
         if any(math.hypot(mx - sx, my - sy) < max(4.2, box_w * 0.75) for _, sx, sy in placed_sphps):
             continue
         placed_sphps.append((rwy_lbl, mx, my))
-        placed_count += 1
 
         # 1. Black border backing (Dimension D = 0.38m)
         special_feats.append({
@@ -697,8 +702,6 @@ def emit_ground_sphps(
                 "geometry": {"type": "MultiPolygon", "coordinates": glyph_polys},
                 "properties": {"kind": "sphps_glyph", "icao": icao, "label": rwy_lbl, "cs_text": "", "chart_only": 0},
             })
-        if side == "L" and bar_len < 22.0:
-            break
 
 
 def point_in_poly(x: float, y: float, ring: list[tuple[float, float]]) -> bool:
@@ -1006,6 +1009,7 @@ def emit_pattern_a_polyline(
     on_runway: int,
     enhanced: bool,
     out_lines: list,
+    special_feats: list,
     svs_holds: list,
 ) -> None:
     dx, dy = pts[-1][0] - pts[0][0], pts[-1][1] - pts[0][1]
@@ -1015,25 +1019,66 @@ def emit_pattern_a_polyline(
     left_nx, left_ny = -dy / L, dx / L
     if left_nx * n_to_rwy[0] + left_ny * n_to_rwy[1] < 0.0:
         pts = list(reversed(pts))
+        dx, dy = -dx, -dy
+        left_nx, left_ny = -left_nx, -left_ny
 
+    # Mid-zoom strokes (z13.5..14.8)
     back_ll = [list(enu_to_ll(p[0], p[1], ref_lat, ref_lon)) for p in offset_polyline(pts, 0.02)]
     out_lines.append({
         "geometry": {"type": "LineString", "coordinates": back_ll},
         "properties": {"kind": "hold_short_backing", "icao": icao, "freq": rwy_label, "on_runway": on_runway, "chart_only": 0},
     })
-    for off_m in (-0.85, -0.28):
+    for off_m in (-0.95, -0.31):
         s_ll = [list(enu_to_ll(p[0], p[1], ref_lat, ref_lon)) for p in offset_polyline(pts, off_m)]
         out_lines.append({
             "geometry": {"type": "LineString", "coordinates": s_ll},
             "properties": {"kind": "hold_short_solid", "icao": icao, "freq": rwy_label, "on_runway": on_runway, "chart_only": 0},
         })
     dash_strokes = []
-    for off_m in (0.30, 0.88):
-        dash_strokes.extend(sample_dashed_lines_along(pts, off_m, 1.6, 1.2, ref_lat, ref_lon))
+    for off_m in (0.33, 0.97):
+        dash_strokes.extend(sample_dashed_lines_along(pts, off_m, 1.2, 1.0, ref_lat, ref_lon))
     if dash_strokes:
         out_lines.append({
             "geometry": {"type": "MultiLineString", "coordinates": dash_strokes},
             "properties": {"kind": "hold_short_dash", "icao": icao, "freq": rwy_label, "on_runway": on_runway, "chart_only": 0},
+        })
+
+    # High-zoom true-geometry FAA AIM 2-3-5 Pattern A polygons (2 solid + 2 aligned dashed, crisp black gaps)
+    ux, uy = dx / L, dy / L
+    p0x, p0y = pts[0]
+
+    def bar_rect(s0: float, s1: float, n0: float, n1: float) -> list[list[float]]:
+        corners = [
+            enu_to_ll(p0x + ux * s0 + left_nx * n0, p0y + uy * s0 + left_ny * n0, ref_lat, ref_lon),
+            enu_to_ll(p0x + ux * s1 + left_nx * n0, p0y + uy * s1 + left_ny * n0, ref_lat, ref_lon),
+            enu_to_ll(p0x + ux * s1 + left_nx * n1, p0y + uy * s1 + left_ny * n1, ref_lat, ref_lon),
+            enu_to_ll(p0x + ux * s0 + left_nx * n1, p0y + uy * s0 + left_ny * n1, ref_lat, ref_lon),
+        ]
+        ring = [[pt[0], pt[1]] for pt in corners]
+        ring.append(ring[0])
+        return ring
+
+    special_feats.append({
+        "geometry": {"type": "Polygon", "coordinates": [bar_rect(0.0, L, -1.38, 1.38)]},
+        "properties": {"kind": "hold_short_backing_poly", "icao": icao, "label": rwy_label, "cs_text": "", "chart_only": 0},
+    })
+    solid_polys = [[bar_rect(0.0, L, -1.12, -0.78)], [bar_rect(0.0, L, -0.48, -0.14)]]
+    special_feats.append({
+        "geometry": {"type": "MultiPolygon", "coordinates": solid_polys},
+        "properties": {"kind": "hold_short_solid_poly", "icao": icao, "label": rwy_label, "cs_text": "", "chart_only": 0},
+    })
+    dash_polys = []
+    pos = 0.20 if L > 2.4 else 0.0
+    while pos + 0.45 <= L - 0.10:
+        s0, s1 = pos, min(L - 0.10, pos + 1.20)
+        if s1 - s0 >= 0.45:
+            dash_polys.append([bar_rect(s0, s1, 0.16, 0.50)])
+            dash_polys.append([bar_rect(s0, s1, 0.80, 1.14)])
+        pos += 2.20
+    if dash_polys:
+        special_feats.append({
+            "geometry": {"type": "MultiPolygon", "coordinates": dash_polys},
+            "properties": {"kind": "hold_short_dash_poly", "icao": icao, "label": rwy_label, "cs_text": "", "chart_only": 0},
         })
 
     p0_ll = enu_to_ll(pts[0][0], pts[0][1], ref_lat, ref_lon)
@@ -1635,7 +1680,7 @@ def process_airport(
                             left_d, right_d = probe_taxiway_bounds(bx, by, lx, ly)
                             bar = [(bx - lx * right_d, by - ly * right_d), (bx + lx * left_d, by + ly * left_d)]
                             rwy_lbl = normalize_rwy_label(ax["name"])
-                            emit_pattern_a_polyline(bar, (tx, ty), ref_lat, ref_lon, icao, rwy_lbl, 0, True, marking_lines, svs_holds)
+                            emit_pattern_a_polyline(bar, (tx, ty), ref_lat, ref_lon, icao, rwy_lbl, 0, True, marking_lines, special_feats, svs_holds)
 
                             # Curved 150 ft (45.7m) enhanced centerline tracing away from runway
                             enh_trace = [(bx, by)] + extract_subpolyline(pts, nxt_i, step_dir, 45.7)
@@ -1688,7 +1733,7 @@ def process_airport(
                     placed_rwy_holds.append((bx, by))
                     lx, ly = -uy * held["w"] * 0.5, ux * held["w"] * 0.5
                     bar = [(bx - lx, by - ly), (bx + lx, by + ly)]
-                    emit_pattern_a_polyline(bar, (ux, uy), ref_lat, ref_lon, icao, normalize_rwy_label(crossed["name"]), 1, False, marking_lines, svs_holds)
+                    emit_pattern_a_polyline(bar, (ux, uy), ref_lat, ref_lon, icao, normalize_rwy_label(crossed["name"]), 1, False, marking_lines, special_feats, svs_holds)
 
     # 5. Stands / Parking Bays from Overture Maps `airport_gate` points (oriented by building / taxilane)
     for idx, (short, glat, glon, sx, sy) in enumerate(ov_gates):
