@@ -1196,6 +1196,147 @@ def extend_taxiway_runway_stubs_enu(
     return out
 
 
+def _clip_single_runway_crossing_enu(
+    pts: list[tuple[float, float]],
+    ax: dict,
+) -> list[list[tuple[float, float]]]:
+    """Clip straight-through crossings & perpendicular stubs against one runway rectangle,
+    while preserving curved lead-on / lead-off / high-speed exit centerlines (FAA AC 150/5340-1M §4.3)."""
+    if len(pts) < 2:
+        return [pts] if len(pts) >= 2 else []
+    p1x, p1y = ax["p1"]
+    ux, uy = ax["ux"], ax["uy"]
+    rlen = ax["len"]
+    hw = ax["w"] * 0.5
+
+    def to_st(px: float, py: float) -> tuple[float, float]:
+        dx, dy = px - p1x, py - p1y
+        return (dx * ux + dy * uy, -dx * uy + dy * ux)
+
+    pieces: list[tuple[bool, list[tuple[float, float]], list[tuple[float, float]]]] = []
+    for i in range(len(pts) - 1):
+        ax_, ay_ = pts[i]
+        bx_, by_ = pts[i + 1]
+        if math.hypot(bx_ - ax_, by_ - ay_) < 1e-6:
+            continue
+        sa, ta = to_st(ax_, ay_)
+        sb, tb = to_st(bx_, by_)
+        ds, dt = sb - sa, tb - ta
+        u0, u1 = 0.0, 1.0
+        intersects = True
+        for p_v, q_v in ((-ds, sa), (ds, rlen - sa), (-dt, ta + hw), (dt, hw - ta)):
+            if abs(p_v) < 1e-12:
+                if q_v < 0.0:
+                    intersects = False
+                    break
+            else:
+                r_v = q_v / p_v
+                if p_v < 0.0:
+                    if r_v > u1:
+                        intersects = False
+                        break
+                    if r_v > u0:
+                        u0 = r_v
+                else:
+                    if r_v < u0:
+                        intersects = False
+                        break
+                    if r_v < u1:
+                        u1 = r_v
+        if not intersects or u1 - u0 <= 1e-6:
+            splits = [(0.0, 1.0, False)]
+        else:
+            splits = []
+            if u0 > 1e-6:
+                splits.append((0.0, u0, False))
+            splits.append((u0, u1, True))
+            if u1 < 1.0 - 1e-6:
+                splits.append((u1, 1.0, False))
+
+        for ua, ub, is_in in splits:
+            qa = pts[i] if ua <= 0.0 else (ax_ + ua * (bx_ - ax_), ay_ + ua * (by_ - ay_))
+            qb = pts[i + 1] if ub >= 1.0 else (ax_ + ub * (bx_ - ax_), ay_ + ub * (by_ - ay_))
+            if math.hypot(qb[0] - qa[0], qb[1] - qa[1]) < 1e-5:
+                continue
+            sta = to_st(qa[0], qa[1])
+            stb = to_st(qb[0], qb[1])
+            if pieces and pieces[-1][0] == is_in and math.hypot(pieces[-1][1][-1][0] - qa[0], pieces[-1][1][-1][1] - qa[1]) < 0.05:
+                pieces[-1][1].append(qb)
+                pieces[-1][2].append(stb)
+            else:
+                pieces.append((is_in, [qa, qb], [sta, stb]))
+
+    if not pieces:
+        return []
+
+    kept: list[list[tuple[float, float]]] = []
+    for idx, (is_in, run_pts, run_st) in enumerate(pieces):
+        if not is_in:
+            kept.append(run_pts)
+            continue
+        has_prev = idx > 0 and not pieces[idx - 1][0]
+        has_next = idx + 1 < len(pieces) and not pieces[idx + 1][0]
+        t_start, t_end = run_st[0][1], run_st[-1][1]
+        angs: list[float] = []
+        for k in range(len(run_pts) - 1):
+            sdx = run_pts[k + 1][0] - run_pts[k][0]
+            sdy = run_pts[k + 1][1] - run_pts[k][1]
+            sl = math.hypot(sdx, sdy)
+            if sl >= 0.5:
+                dot = min(1.0, abs((sdx / sl) * ux + (sdy / sl) * uy))
+                angs.append(math.degrees(math.acos(dot)))
+        if not angs:
+            sdx = run_pts[-1][0] - run_pts[0][0]
+            sdy = run_pts[-1][1] - run_pts[0][1]
+            sl = math.hypot(sdx, sdy)
+            if sl >= 0.2:
+                dot = min(1.0, abs((sdx / sl) * ux + (sdy / sl) * uy))
+                angs.append(math.degrees(math.acos(dot)))
+        min_ang = min(angs) if angs else 90.0
+
+        drop = False
+        if has_prev and has_next:
+            if t_start * t_end < 0.0 or min_ang >= 45.0:
+                drop = True
+        elif has_prev != has_next:
+            if min_ang >= 45.0:
+                drop = True
+        else:
+            if min_ang >= 45.0 or (t_start * t_end < 0.0 and abs(t_start) >= hw - 3.0 and abs(t_end) >= hw - 3.0):
+                drop = True
+
+        if not drop:
+            kept.append(run_pts)
+
+    merged: list[list[tuple[float, float]]] = []
+    for seg in kept:
+        if len(seg) < 2:
+            continue
+        if merged and math.hypot(merged[-1][-1][0] - seg[0][0], merged[-1][-1][1] - seg[0][1]) < 0.05:
+            merged[-1].extend(seg[1:])
+        else:
+            merged.append(list(seg))
+    return merged
+
+
+def clip_runway_crossings_enu(
+    pts: list[tuple[float, float]],
+    runway_axes_enu: list[dict],
+) -> list[list[tuple[float, float]]]:
+    """Clip straight runway-crossing taxiway centerlines across all runway axes."""
+    if len(pts) < 2 or not runway_axes_enu:
+        return [pts] if len(pts) >= 2 else []
+    runs = [pts]
+    for ax in runway_axes_enu:
+        next_runs: list[list[tuple[float, float]]] = []
+        for r_pts in runs:
+            next_runs.extend(_clip_single_runway_crossing_enu(r_pts, ax))
+        runs = next_runs
+        if not runs:
+            break
+    return runs
+
+
 def sample_polyline_at(pts: list[tuple[float, float]], target_s: float) -> tuple[float, float]:
     """Return interpolated `(x, y)` at arc-length `target_s` along ENU polyline."""
     if not pts:
@@ -1785,11 +1926,14 @@ def process_airport(
                 else:
                     kind = "taxiway_centerline_secondary"
 
-                run_ll = [list(enu_to_ll(p[0], p[1], ref_lat, ref_lon)) for p in run_enu]
-                marking_lines.append({
-                    "geometry": {"type": "LineString", "coordinates": run_ll},
-                    "properties": {"kind": kind, "icao": icao, "freq": ref if len(ref) <= 6 else "", "on_runway": 0, "chart_only": 0},
-                })
+                for draw_run in clip_runway_crossings_enu(run_enu, runway_axes_enu):
+                    if len(draw_run) < 2 or polyline_length_enu(draw_run) < 1.5:
+                        continue
+                    run_ll = [list(enu_to_ll(p[0], p[1], ref_lat, ref_lon)) for p in draw_run]
+                    marking_lines.append({
+                        "geometry": {"type": "LineString", "coordinates": run_ll},
+                        "properties": {"kind": kind, "icao": icao, "freq": ref if len(ref) <= 6 else "", "on_runway": 0, "chart_only": 0},
+                    })
                 if is_taxilane:
                     for i in range(len(run_enu) - 1):
                         taxilane_segs_enu.append((run_enu[i], run_enu[i + 1]))

@@ -239,6 +239,45 @@ def main() -> int:
             md_zone_holds.append(h)
     assert len(md_zone_holds) >= 2, f"KJFK 13R-31L MD junction missing dual hold-shorts: {len(md_zone_holds)}"
 
+    # Verify KJFK RWY 13L/31R x Taxiway Y: no through-crossing Y centerline inside 13L/31R,
+    # while curved lead-on/lead-off centerlines & dual Y hold-shorts are preserved
+    jfk_ml = query_pmtiles_features(pmtiles, "markings_line", "icao='KJFK'")
+    cos_31r = math.cos(math.radians(40.65))
+    r13l_p0 = (-73.79023905 * 111320.0 * cos_31r, 40.65776444 * 111320.0)
+    r31r_p1 = (-73.75927272 * 111320.0 * cos_31r, 40.64372458 * 111320.0)
+    r31r_len = math.hypot(r31r_p1[0] - r13l_p0[0], r31r_p1[1] - r13l_p0[1])
+    u31x, u31y = (r31r_p1[0] - r13l_p0[0]) / r31r_len, (r31r_p1[1] - r13l_p0[1]) / r31r_len
+    y_inside_31r = 0
+    lead_inside_31r = 0
+    for f in jfk_ml:
+        pr = f["properties"]
+        if not pr["kind"].startswith("taxiway_centerline"):
+            continue
+        coords = f["geometry"]["coordinates"]
+        lines = [coords] if f["geometry"]["type"] == "LineString" else coords
+        for line in lines:
+            for k in range(len(line) - 1):
+                lon0, lat0 = merc_to_ll(line[k])
+                lon1, lat1 = merc_to_ll(line[k + 1])
+                mx = 0.5 * (lon0 + lon1) * 111320.0 * cos_31r - r13l_p0[0]
+                my = 0.5 * (lat0 + lat1) * 111320.0 - r13l_p0[1]
+                s = mx * u31x + my * u31y
+                t = -mx * u31y + my * u31x
+                if 2550.0 <= s <= 2960.0 and abs(t) < 18.0:
+                    if pr.get("freq") == "Y":
+                        y_inside_31r += 1
+                    else:
+                        lead_inside_31r += 1
+    assert y_inside_31r == 0, f"KJFK Y straight runway-crossing centerline leaked inside RWY 13L/31R ({y_inside_31r} segs)"
+    assert lead_inside_31r >= 1, f"KJFK curved lead-on/off lines inside 31R missing ({lead_inside_31r})"
+    jfk_holds_31r_y = [
+        h for h in svs["airports"]["KJFK"]["hold_shorts"]
+        if not h["on_runway"] and ("13L" in h["rwy"] or "31R" in h["rwy"])
+        and 40.6438 <= 0.5 * (h["lat0"] + h["lat1"]) <= 40.6472
+        and -73.7660 <= 0.5 * (h["lon0"] + h["lon1"]) <= -73.7600
+    ]
+    assert len(jfk_holds_31r_y) >= 2, f"KJFK RWY 13L/31R x Y missing dual hold-shorts: {len(jfk_holds_31r_y)}"
+
     # Check KWRI if included in build
     if "KWRI" in svs["airports"]:
         wri_labels = query_pmtiles_features(pmtiles, "labels", "icao='KWRI'")
