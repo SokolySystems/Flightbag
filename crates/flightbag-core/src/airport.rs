@@ -2,6 +2,7 @@
 //! code lookup, free-text search, and surveyed landing geometry.
 
 pub mod geometry;
+pub mod lighting;
 mod model;
 pub mod pack;
 mod record;
@@ -19,6 +20,10 @@ use core::cmp::Ordering;
 use crate::FlightbagError;
 
 pub use geometry::{MEAN_EARTH_RADIUS_M, bearing_and_distance, central_angle_rad, offset_deg};
+pub use lighting::{
+    AirportLightingPolicy, ApproachLightSystem, DEFAULT_VGSI_AZIMUTH_DEG, LightGroupMask,
+    LightingSchedule, RunwayEdgeLightIntensity, VgsiSide, VgsiSystem,
+};
 pub use model::{
     AerodromeTier, AirportFrequency, AirportIds, AirportIdx, AirportRecord, CompactCode,
     FrequencyRole, RunwayEndRecord, RunwayRecord, RunwaySurfaceKind, facility_code_of,

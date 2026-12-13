@@ -75,7 +75,10 @@ fn fixture_encodes_byte_for_byte_like_the_reference_builder() {
     assert_eq!(parsed.format_version(), 2);
     assert_eq!(parsed.record_count(), compiled.records.len());
     assert!(!parsed.search_prefix("KDOV", 8).is_empty() || parsed.record_count() == 36);
-    assert!(parsed.search_prefix("EWR", 8).is_empty(), "VOT test facilities must be excluded");
+    assert!(
+        parsed.search_prefix("EWR", 8).is_empty(),
+        "VOT test facilities must be excluded"
+    );
     drop(fs::remove_dir_all(dir));
 }
 

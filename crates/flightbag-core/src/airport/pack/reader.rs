@@ -4,11 +4,16 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use super::{
-    AIRPORT_HARD, AIRPORT_TOWERED, COORD_SCALE, END_DISPLACED, END_GLIDEPATH, END_ILS, END_LIGHTS,
-    END_MAGNETIC, END_VGSI, IMPLIED_GLIDEPATH_DEG, MAGIC, RUNWAY_ID_IMPLIED, RUNWAY_LIGHTED,
-    VERSION, authority_of, crc32,
+    AIRPORT_HARD, AIRPORT_TOWERED, COORD_SCALE, END_CENTERLINE, END_DISPLACED, END_GLIDEPATH,
+    END_ILS, END_MAGNETIC, END_REIL, END_TDZ, END_VGSI_SECTOR, IMPLIED_GLIDEPATH_DEG,
+    LGT_HAS_CONT_GROUPS, LGT_HAS_PCL_FREQ, LGT_HAS_PCL_GROUPS, LGT_SCHEDULE_MASK, MAGIC,
+    RUNWAY_EDGE_MASK, RUNWAY_ID_IMPLIED, VERSION, authority_of, crc32,
 };
 use crate::FlightbagError;
+use crate::airport::lighting::{
+    AirportLightingPolicy, ApproachLightSystem, DEFAULT_VGSI_AZIMUTH_DEG, LightGroupMask,
+    LightingSchedule, RunwayEdgeLightIntensity, VgsiSystem,
+};
 use crate::airport::model::{
     AerodromeTier, AirportFrequency, AirportIds, AirportRecord, CompactCode, FrequencyRole,
     RunwayEndRecord, RunwayRecord, RunwaySurfaceKind, facility_code_of, magnetic_heading_deg,
@@ -128,6 +133,7 @@ impl<'a> Reader<'a> {
         let authority =
             authority_of(self.u8()?).ok_or_else(|| corrupt("airport pack: bad authority"))?;
         let effective_ymd = [self.u16()?, self.u16()?, self.u16()?];
+        let lighting = self.lighting_policy()?;
         let runway_count = self.u8()?;
         let runways = (0..runway_count)
             .map(|_| self.runway(mag_var_deg))
@@ -166,13 +172,43 @@ impl<'a> Reader<'a> {
             hard_surface: flags & AIRPORT_HARD != 0,
             authority,
             effective_ymd,
+            lighting,
             runways,
             frequencies,
         })
     }
 
+    fn lighting_policy(&mut self) -> Result<AirportLightingPolicy, FlightbagError> {
+        let lgt_flags = self.u8()?;
+        let schedule = LightingSchedule::from_u8(lgt_flags & LGT_SCHEDULE_MASK)
+            .ok_or_else(|| corrupt("airport pack: bad lighting schedule"))?;
+        let pcl_freq_khz = if lgt_flags & LGT_HAS_PCL_FREQ != 0 {
+            Some(self.u32()?)
+        } else {
+            None
+        };
+        let pcl_groups = if lgt_flags & LGT_HAS_PCL_GROUPS != 0 {
+            LightGroupMask(self.u8()?)
+        } else {
+            LightGroupMask::NONE
+        };
+        let continuous_groups = if lgt_flags & LGT_HAS_CONT_GROUPS != 0 {
+            LightGroupMask(self.u8()?)
+        } else {
+            LightGroupMask::NONE
+        };
+        Ok(AirportLightingPolicy {
+            schedule,
+            pcl_freq_khz,
+            pcl_groups,
+            continuous_groups,
+        })
+    }
+
     fn runway(&mut self, mag_var_deg: f32) -> Result<RunwayRecord, FlightbagError> {
         let flags = self.u8()?;
+        let edge_lights = RunwayEdgeLightIntensity::from_u8(flags & RUNWAY_EDGE_MASK)
+            .ok_or_else(|| corrupt("airport pack: bad edge light intensity"))?;
         let explicit_id = if flags & RUNWAY_ID_IMPLIED == 0 {
             Some(self.required_code()?)
         } else {
@@ -193,7 +229,7 @@ impl<'a> Reader<'a> {
             length_m,
             width_m,
             surface,
-            lighted: flags & RUNWAY_LIGHTED != 0,
+            edge_lights,
             ends,
         })
     }
@@ -203,6 +239,15 @@ impl<'a> Reader<'a> {
         let (lat_deg, lon_deg) = (self.coord()?, self.coord()?);
         let (elevation_msl_m, true_heading_deg) = (self.f32()?, self.f32()?);
         let flags = self.u8()?;
+        let vgsi = VgsiSystem::from_u8(self.u8()?)
+            .ok_or_else(|| corrupt("airport pack: bad VGSI code"))?;
+        let approach_lights = ApproachLightSystem::from_u8(self.u8()?)
+            .ok_or_else(|| corrupt("airport pack: bad approach lighting code"))?;
+        let vgsi_azimuth_deg = if flags & END_VGSI_SECTOR != 0 {
+            [self.u8()?, self.u8()?]
+        } else {
+            DEFAULT_VGSI_AZIMUTH_DEG
+        };
         let mut optional = |bit: u8, implied: f32| -> Result<f32, FlightbagError> {
             if flags & bit != 0 {
                 self.f32()
@@ -226,8 +271,12 @@ impl<'a> Reader<'a> {
             magnetic_heading_deg,
             glidepath_deg,
             has_ils: flags & END_ILS != 0,
-            has_vgsi: flags & END_VGSI != 0,
-            has_approach_lights: flags & END_LIGHTS != 0,
+            vgsi,
+            vgsi_azimuth_deg,
+            approach_lights,
+            has_reil: flags & END_REIL != 0,
+            has_centerline_lights: flags & END_CENTERLINE != 0,
+            has_tdz_lights: flags & END_TDZ != 0,
         })
     }
 }

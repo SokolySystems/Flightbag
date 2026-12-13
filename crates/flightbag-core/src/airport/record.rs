@@ -8,6 +8,10 @@ use libm::sqrt;
 use world_core::{Ecef, GeodeticPosition, WGS84};
 
 use super::geometry::{bearing_and_distance, offset_deg, rem_euclid_f64};
+use super::lighting::{
+    AirportLightingPolicy, ApproachLightSystem, DEFAULT_VGSI_AZIMUTH_DEG, RunwayEdgeLightIntensity,
+    VgsiSystem,
+};
 use super::model::{
     AirportRecord, CompactCode, FrequencyRole, RunwayEndRecord, RunwayRecord, RunwaySurfaceKind,
 };
@@ -61,20 +65,40 @@ pub struct LandingRunwayGeometry {
     pub authority: AuthoritySource,
     /// Effective date `[year, month, day]` of [`Self::authority`]'s edition.
     pub effective_ymd: [u16; 3],
-    /// Edge lighting is installed on this runway.
-    pub lighted: bool,
+    /// Whether an air traffic control tower operates at this airport.
+    pub towered: bool,
+    /// Runway edge lighting intensity class (`HIRL` / `MIRL` / `LIRL` / `NSTD` / `None`).
+    pub edge_lights: RunwayEdgeLightIntensity,
     /// An ILS (or LOC/GS family) approach serves the primary threshold.
     pub has_ils: bool,
-    /// A visual glide slope indicator (PAPI / VASI) serves the primary threshold.
-    pub has_vgsi: bool,
-    /// An approach lighting system serves the primary threshold.
-    pub has_approach_lights: bool,
+    /// Visual glide slope indicator serving the primary threshold.
+    pub vgsi: VgsiSystem,
+    /// Usable VGSI horizontal half-sectors `[left_deg, right_deg]` for the primary threshold.
+    pub vgsi_azimuth_deg: [u8; 2],
+    /// Approach lighting system serving the primary threshold.
+    pub approach_lights: ApproachLightSystem,
+    /// Runway End Identifier Lights (`REIL`) serving the primary threshold.
+    pub has_reil: bool,
+    /// Runway Centerline Lights (`RCLL`) available for the primary threshold.
+    pub has_centerline_lights: bool,
+    /// Touchdown Zone Lights (`TDZL`) available for the primary threshold.
+    pub has_tdz_lights: bool,
     /// An ILS (or LOC/GS family) approach serves the reciprocal threshold.
     pub reciprocal_has_ils: bool,
-    /// A visual glide slope indicator (PAPI / VASI) serves the reciprocal threshold.
-    pub reciprocal_has_vgsi: bool,
-    /// An approach lighting system serves the reciprocal threshold.
-    pub reciprocal_has_approach_lights: bool,
+    /// Visual glide slope indicator serving the reciprocal threshold.
+    pub reciprocal_vgsi: VgsiSystem,
+    /// Usable VGSI horizontal half-sectors `[left_deg, right_deg]` for the reciprocal threshold.
+    pub reciprocal_vgsi_azimuth_deg: [u8; 2],
+    /// Approach lighting system serving the reciprocal threshold.
+    pub reciprocal_approach_lights: ApproachLightSystem,
+    /// Runway End Identifier Lights (`REIL`) serving the reciprocal threshold.
+    pub reciprocal_has_reil: bool,
+    /// Runway Centerline Lights (`RCLL`) available for the reciprocal threshold.
+    pub reciprocal_has_centerline_lights: bool,
+    /// Touchdown Zone Lights (`TDZL`) available for the reciprocal threshold.
+    pub reciprocal_has_tdz_lights: bool,
+    /// Airport-wide lighting schedule and Pilot-Controlled Lighting (PCL) policy.
+    pub lighting_policy: AirportLightingPolicy,
 }
 
 /// Vertical tolerance band (`±3 m`) around surveyed runway-end and field (`ARP`) elevations
@@ -125,14 +149,30 @@ impl LandingRunwayGeometry {
             surface: RunwaySurfaceKind::Paved,
             authority: AuthoritySource::OpenStreetMap,
             effective_ymd: [1970, 1, 1],
-            lighted: false,
+            towered: false,
+            edge_lights: RunwayEdgeLightIntensity::None,
             has_ils: false,
-            has_vgsi: false,
-            has_approach_lights: false,
+            vgsi: VgsiSystem::None,
+            vgsi_azimuth_deg: DEFAULT_VGSI_AZIMUTH_DEG,
+            approach_lights: ApproachLightSystem::None,
+            has_reil: false,
+            has_centerline_lights: false,
+            has_tdz_lights: false,
             reciprocal_has_ils: false,
-            reciprocal_has_vgsi: false,
-            reciprocal_has_approach_lights: false,
+            reciprocal_vgsi: VgsiSystem::None,
+            reciprocal_vgsi_azimuth_deg: DEFAULT_VGSI_AZIMUTH_DEG,
+            reciprocal_approach_lights: ApproachLightSystem::None,
+            reciprocal_has_reil: false,
+            reciprocal_has_centerline_lights: false,
+            reciprocal_has_tdz_lights: false,
+            lighting_policy: AirportLightingPolicy::default(),
         }
+    }
+
+    /// Whether runway edge lighting is installed.
+    #[must_use]
+    pub const fn is_lighted(&self) -> bool {
+        self.edge_lights.is_lighted()
     }
 
     /// Physical MSL envelope `[min_msl_m, max_msl_m]` bounded by the surveyed runway ends
@@ -425,13 +465,23 @@ impl AirportRecord {
             surface: runway.surface,
             authority: self.authority,
             effective_ymd: self.effective_ymd,
-            lighted: runway.lighted,
+            towered: self.towered,
+            edge_lights: runway.edge_lights,
             has_ils: end.has_ils,
-            has_vgsi: end.has_vgsi,
-            has_approach_lights: end.has_approach_lights,
+            vgsi: end.vgsi,
+            vgsi_azimuth_deg: end.vgsi_azimuth_deg,
+            approach_lights: end.approach_lights,
+            has_reil: end.has_reil,
+            has_centerline_lights: end.has_centerline_lights,
+            has_tdz_lights: end.has_tdz_lights,
             reciprocal_has_ils: far.has_ils,
-            reciprocal_has_vgsi: far.has_vgsi,
-            reciprocal_has_approach_lights: far.has_approach_lights,
+            reciprocal_vgsi: far.vgsi,
+            reciprocal_vgsi_azimuth_deg: far.vgsi_azimuth_deg,
+            reciprocal_approach_lights: far.approach_lights,
+            reciprocal_has_reil: far.has_reil,
+            reciprocal_has_centerline_lights: far.has_centerline_lights,
+            reciprocal_has_tdz_lights: far.has_tdz_lights,
+            lighting_policy: self.lighting,
         })
     }
 

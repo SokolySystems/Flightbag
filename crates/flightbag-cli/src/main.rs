@@ -2,6 +2,7 @@
 //! and CIFP (`FAACIFP18`) editions, 56-day FAA Visual/Enroute raster chart `PMTiles`, and
 //! rolling SHA-256 manifests.
 
+mod airports;
 mod chartset;
 mod dtpp_volumes;
 mod index;
@@ -80,6 +81,7 @@ enum Command {
         now: Option<String>,
     },
     ChartSet(chartset::ChartSetArgs),
+    BuildAirports(airports::BuildAirportsArgs),
     BuildDtppVolumes(dtpp_volumes::DtppVolumesArgs),
     Index(index::IndexArgs),
     IpfsCid(ipfs::IpfsCidArgs),
@@ -169,6 +171,8 @@ enum CliError {
     #[error(transparent)]
     Compile(#[from] flightbag_nasr::NasrCompileError),
     #[error(transparent)]
+    Airports(#[from] flightbag_nasr::AirportsCompileError),
+    #[error(transparent)]
     Waypoints(#[from] flightbag_nasr::WaypointsCompileError),
     #[error(transparent)]
     Cifp(#[from] flightbag_nasr::CifpCompileError),
@@ -214,6 +218,7 @@ fn run() -> Result<(), CliError> {
         }
         Command::Plan { now } => run_plan(now.as_deref()),
         Command::ChartSet(args) => chartset::run_chart_set(&args),
+        Command::BuildAirports(args) => airports::run_build_airports(&args),
         Command::BuildDtppVolumes(args) => dtpp_volumes::run_build_dtpp_volumes(&args),
         Command::Index(args) => index::run_index(&args, now_utc()),
         Command::IpfsCid(args) => ipfs::run_ipfs_cid(&args),
@@ -997,6 +1002,7 @@ fn parse_args(args: &[String]) -> Result<Command, CliError> {
         "probe-cifp" => parse_probe_cifp(args),
         "probe-dtpp" => parse_probe_dtpp(args),
         "probe-charts" => parse_probe_charts(args),
+        "build-airports" => airports::parse_build_airports(args),
         "build-nasr" => parse_build_nasr(args),
         "build-waypoints" => parse_build_waypoints(args),
         "build-cifp" => parse_build_cifp(args),

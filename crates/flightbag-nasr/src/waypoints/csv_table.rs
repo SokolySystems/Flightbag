@@ -43,6 +43,11 @@ impl CsvStream {
         Ok(stream)
     }
 
+    /// Optional index of column `name`.
+    pub(crate) fn opt_col(&self, name: &str) -> Option<usize> {
+        self.headers.get(name).copied()
+    }
+
     /// Index of column `name`.
     pub(crate) fn require_col(&self, name: &str) -> Result<usize, WaypointsCompileError> {
         self.headers

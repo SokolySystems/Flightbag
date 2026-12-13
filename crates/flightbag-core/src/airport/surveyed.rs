@@ -6,6 +6,10 @@ use alloc::vec::Vec;
 use libm::round;
 
 use super::geometry::{bearing_and_distance, offset_deg};
+use super::lighting::{
+    AirportLightingPolicy, ApproachLightSystem, DEFAULT_VGSI_AZIMUTH_DEG, RunwayEdgeLightIntensity,
+    VgsiSystem,
+};
 use super::model::{
     AerodromeTier, AirportFrequency, AirportIds, AirportRecord, CompactCode, FrequencyRole,
     RunwayEndRecord, RunwayRecord, RunwaySurfaceKind, facility_code_of, magnetic_heading_deg,
@@ -44,15 +48,19 @@ fn nzsp_runway(lat_0: f64, lon_0: f64, elevation_msl_m: f32) -> Option<RunwayRec
         magnetic_heading_deg: magnetic_heading_deg(true_heading_deg, 0.0),
         glidepath_deg: 3.0,
         has_ils: false,
-        has_vgsi: false,
-        has_approach_lights: false,
+        vgsi: VgsiSystem::None,
+        vgsi_azimuth_deg: DEFAULT_VGSI_AZIMUTH_DEG,
+        approach_lights: ApproachLightSystem::None,
+        has_reil: false,
+        has_centerline_lights: false,
+        has_tdz_lights: false,
     };
     Some(RunwayRecord {
         id: rwy_id,
         length_m,
         width_m,
         surface: RunwaySurfaceKind::Gravel,
-        lighted: false,
+        edge_lights: RunwayEdgeLightIntensity::None,
         ends: [
             end(desig_02t, lat_0, lon_0, heading_02t_deg),
             end(desig_20t, lat_1, lon_1, heading_20t_deg),
@@ -87,6 +95,7 @@ pub fn nzsp_record() -> Option<AirportRecord> {
         hard_surface: false,
         authority: AuthoritySource::RegionalAip,
         effective_ymd: [2026, 11, 2],
+        lighting: AirportLightingPolicy::default(),
         runways: Box::from([runway]),
         frequencies: Box::from([AirportFrequency {
             role: FrequencyRole::Tower,

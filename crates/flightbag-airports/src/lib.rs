@@ -114,7 +114,8 @@ mod tests {
 
     use flightbag_core::airport::geometry::{bearing_and_distance, offset_deg};
     use flightbag_core::{
-        AerodromeTier, AirportIdx, AuthoritySource, FrequencyRole, VerticalDatum,
+        AerodromeTier, AirportIdx, ApproachLightSystem, AuthoritySource, FrequencyRole,
+        LightGroupMask, RunwayEdgeLightIntensity, VerticalDatum, VgsiSide, VgsiSystem,
         egm96_undulation_m, globe_visible_radius_deg,
     };
     use world_core::WGS84;
@@ -154,7 +155,7 @@ mod tests {
                 .records()
                 .iter()
                 .filter(|r| r.authority == AuthoritySource::FaaNasr)
-                .all(|r| r.effective_ymd == [2026, 10, 29])
+                .all(|r| r.effective_ymd == [2026, 11, 26])
         );
     }
 
@@ -310,5 +311,144 @@ mod tests {
         let (brg, len) = bearing_and_distance((-89.9975, 139.2729), across_pole);
         assert!((brg.to_degrees() % TAU.to_degrees() - 200.0).abs() < 1e-4);
         assert!((len - 3_658.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn nasr_lighting_and_vgsi_round_trip_for_acceptance_airports() {
+        let datum = VerticalDatum::OrthometricMslEgm96;
+
+        // 47N: P2L 3.4 deg / 3.3 deg + LIRL
+        let (_, n47) = db().by_code("47N").unwrap();
+        let n47_07 = n47.landing_runway("07", datum).unwrap();
+        assert_eq!(n47_07.edge_lights, RunwayEdgeLightIntensity::Low);
+        assert_eq!(
+            n47_07.vgsi,
+            VgsiSystem::Apapi2 {
+                side: VgsiSide::Left
+            }
+        );
+        assert!((n47_07.glidepath_rad.to_degrees() - 3.4).abs() < 0.05);
+        assert_eq!(
+            n47_07.reciprocal_vgsi,
+            VgsiSystem::Apapi2 {
+                side: VgsiSide::Left
+            }
+        );
+        let n47_25 = n47.landing_runway("25", datum).unwrap();
+        assert!((n47_25.glidepath_rad.to_degrees() - 3.3).abs() < 0.05);
+
+        // N51: P2L + REIL + MIRL + PAPI OPR CONSLY + CTAF PCL for MIRL & REIL
+        let (_, n51) = db().by_code("N51").unwrap();
+        let n51_04 = n51.landing_runway("04", datum).unwrap();
+        assert_eq!(n51_04.edge_lights, RunwayEdgeLightIntensity::Medium);
+        assert_eq!(
+            n51_04.vgsi,
+            VgsiSystem::Apapi2 {
+                side: VgsiSide::Left
+            }
+        );
+        assert!(n51_04.has_reil && n51_04.reciprocal_has_reil);
+        assert!(n51_04.lighting_policy.pcl_freq_khz.is_some());
+        assert!(
+            n51_04
+                .lighting_policy
+                .pcl_groups
+                .contains(LightGroupMask::EDGE)
+        );
+        assert!(
+            n51_04
+                .lighting_policy
+                .pcl_groups
+                .contains(LightGroupMask::REIL)
+        );
+        assert!(
+            n51_04
+                .lighting_policy
+                .continuous_groups
+                .contains(LightGroupMask::VGSI)
+        );
+        assert!(
+            !n51_04
+                .lighting_policy
+                .pcl_groups
+                .contains(LightGroupMask::VGSI)
+        );
+
+        // SMQ: 12 P2R 3.0 deg, 30 P2L 4.0 deg, REIL, MIRL, PCL 118.325 MHz
+        let (_, smq) = db().by_code("SMQ").unwrap();
+        let smq_12 = smq.landing_runway("12", datum).unwrap();
+        assert_eq!(smq_12.edge_lights, RunwayEdgeLightIntensity::Medium);
+        assert_eq!(
+            smq_12.vgsi,
+            VgsiSystem::Apapi2 {
+                side: VgsiSide::Right
+            }
+        );
+        assert!((smq_12.glidepath_rad.to_degrees() - 3.0).abs() < 0.05);
+        assert!(smq_12.has_reil);
+        assert_eq!(smq_12.lighting_policy.pcl_freq_khz, Some(118_325));
+        assert!(
+            smq_12
+                .lighting_policy
+                .pcl_groups
+                .contains(LightGroupMask::VGSI)
+        );
+        let smq_30 = smq.landing_runway("30", datum).unwrap();
+        assert_eq!(
+            smq_30.vgsi,
+            VgsiSystem::Apapi2 {
+                side: VgsiSide::Left
+            }
+        );
+        assert!((smq_30.glidepath_rad.to_degrees() - 4.0).abs() < 0.05);
+
+        // KEWR: 11/29 P4R, 04R/22L ALSF2, 04L MALSR, 29 VGSI azimuth 4 deg left
+        let (_, kewr) = db().by_code("KEWR").unwrap();
+        let ewr_11 = kewr.landing_runway("11", datum).unwrap();
+        assert_eq!(
+            ewr_11.vgsi,
+            VgsiSystem::Papi4 {
+                side: VgsiSide::Right
+            }
+        );
+        assert_eq!(
+            ewr_11.reciprocal_vgsi,
+            VgsiSystem::Papi4 {
+                side: VgsiSide::Right
+            }
+        );
+        let ewr_29 = kewr.landing_runway("29", datum).unwrap();
+        assert_eq!(ewr_29.vgsi_azimuth_deg, [4, 10]);
+        let ewr_04r = kewr.landing_runway("04R", datum).unwrap();
+        assert_eq!(ewr_04r.approach_lights, ApproachLightSystem::Alsf2);
+        assert_eq!(
+            ewr_04r.reciprocal_approach_lights,
+            ApproachLightSystem::Alsf2
+        );
+        assert!((ewr_04r.glidepath_rad.to_degrees() - 2.95).abs() < 0.02);
+        let ewr_04l = kewr.landing_runway("04L", datum).unwrap();
+        assert_eq!(ewr_04l.approach_lights, ApproachLightSystem::Malsr);
+
+        // KDOV: 01 ALSF2 + RCLL + TDZL, 19 ALSF1
+        let (_, kdov) = db().by_code("KDOV").unwrap();
+        let dov_01 = kdov.landing_runway("01", datum).unwrap();
+        assert_eq!(dov_01.edge_lights, RunwayEdgeLightIntensity::High);
+        assert_eq!(dov_01.approach_lights, ApproachLightSystem::Alsf2);
+        assert!(dov_01.has_centerline_lights && dov_01.has_tdz_lights);
+        assert_eq!(
+            dov_01.reciprocal_approach_lights,
+            ApproachLightSystem::Alsf1
+        );
+
+        // KACY: 22 V4L (2-bar left VASI)
+        let (_, kacy) = db().by_code("KACY").unwrap();
+        let acy_22 = kacy.landing_runway("22", datum).unwrap();
+        assert_eq!(
+            acy_22.vgsi,
+            VgsiSystem::Vasi {
+                bars: 2,
+                side: VgsiSide::Left
+            }
+        );
     }
 }

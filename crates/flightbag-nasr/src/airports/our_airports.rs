@@ -6,7 +6,9 @@ use std::io::Cursor;
 
 use flightbag_core::airport::geometry::bearing_and_distance;
 use flightbag_core::{
-    AirportIds, AirportRecord, AuthoritySource, CompactCode, FrequencyRole, RunwaySurfaceKind,
+    AirportIds, AirportLightingPolicy, AirportRecord, ApproachLightSystem, AuthoritySource,
+    CompactCode, DEFAULT_VGSI_AZIMUTH_DEG, FrequencyRole, RunwayEdgeLightIntensity,
+    RunwaySurfaceKind, VgsiSystem,
 };
 
 use super::AirportsCompileError;
@@ -211,6 +213,7 @@ impl AirportColumns {
             towered: frequencies.iter().any(|f| f.role == FrequencyRole::Tower),
             authority: AuthoritySource::RegionalAip,
             effective_ymd,
+            lighting: AirportLightingPolicy::default(),
             runways: runways.to_vec(),
             frequencies,
         })
@@ -281,18 +284,29 @@ fn read_runways(text: &str) -> Result<BTreeMap<String, Vec<SurveyedRunway>>, Air
         let (true, Some(id)) = (long_enough && stream.col(closed).trim() != "1", id) else {
             continue;
         };
+        let length_m = stream
+            .number(length)
+            .map_or(0.0, |ft| (ft * FEET_TO_M) as f32);
+        let surface_kind = RunwaySurfaceKind::from_code(stream.col(surface));
+        let edge_lights = if stream.col(lighted).trim() == "1" {
+            if surface_kind.is_hard() && length_m >= 2_400.0 {
+                RunwayEdgeLightIntensity::High
+            } else {
+                RunwayEdgeLightIntensity::Medium
+            }
+        } else {
+            RunwayEdgeLightIntensity::None
+        };
         out.entry(stream.col(airport).trim().to_owned())
             .or_default()
             .push(SurveyedRunway {
                 id,
-                length_m: stream
-                    .number(length)
-                    .map_or(0.0, |ft| (ft * FEET_TO_M) as f32),
+                length_m,
                 width_m: stream
                     .number(width)
                     .map_or(DEFAULT_WIDTH_M, |ft| (ft * FEET_TO_M) as f32),
-                surface: RunwaySurfaceKind::from_code(stream.col(surface)),
-                lighted: stream.col(lighted).trim() == "1",
+                surface: surface_kind,
+                edge_lights,
                 ends: [a, b],
             });
     }
@@ -313,8 +327,12 @@ fn surveyed_end(
             .map_or(0.0, |ft| (ft * FEET_TO_M) as f32),
         glidepath_deg: None,
         has_ils: false,
-        has_vgsi: false,
-        has_approach_lights: false,
+        vgsi: VgsiSystem::None,
+        vgsi_azimuth_deg: DEFAULT_VGSI_AZIMUTH_DEG,
+        approach_lights: ApproachLightSystem::None,
+        has_reil: false,
+        has_centerline_lights: false,
+        has_tdz_lights: false,
     })
 }
 

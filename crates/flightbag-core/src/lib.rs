@@ -35,9 +35,11 @@ pub mod waypoints;
 mod tests;
 
 pub use airport::{
-    AerodromeTier, AirportDatabase, AirportFrequency, AirportIds, AirportIdx, AirportRecord,
-    CELL_DEG, CompactCode, FrequencyRole, LAT_CELLS, LON_CELLS, LandingRunwayGeometry,
-    MEAN_EARTH_RADIUS_M, RunwayEndRecord, RunwayRecord, RunwaySurfaceKind, facility_code_of,
+    AerodromeTier, AirportDatabase, AirportFrequency, AirportIds, AirportIdx,
+    AirportLightingPolicy, AirportRecord, ApproachLightSystem, CELL_DEG, CompactCode,
+    DEFAULT_VGSI_AZIMUTH_DEG, FrequencyRole, LAT_CELLS, LON_CELLS, LandingRunwayGeometry,
+    LightGroupMask, LightingSchedule, MEAN_EARTH_RADIUS_M, RunwayEdgeLightIntensity,
+    RunwayEndRecord, RunwayRecord, RunwaySurfaceKind, VgsiSide, VgsiSystem, facility_code_of,
     globe_visible_radius_deg, magnetic_heading_deg,
 };
 pub use airspace::{

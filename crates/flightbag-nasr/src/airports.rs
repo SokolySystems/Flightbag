@@ -4,7 +4,9 @@
 mod assemble;
 mod compile;
 mod faa_nasr;
+mod nasr_zip;
 mod our_airports;
+mod remarks;
 
 #[cfg(test)]
 mod tests;
@@ -13,6 +15,7 @@ use thiserror::Error;
 
 pub use compile::{AirportRenewalSource, RenewalScope, compile_airports, renew_airport_database};
 pub use faa_nasr::{FaaNasrCsv, parse_faa_nasr};
+pub use nasr_zip::parse_faa_nasr_zip;
 pub use our_airports::{
     ICONIC_AIRPORTS, OurAirportsCsv, OurAirportsName, our_airports_us_names, parse_our_airports,
 };

@@ -14,6 +14,7 @@ use core::array::from_fn;
 
 use libm::round;
 
+use super::lighting::DEFAULT_VGSI_AZIMUTH_DEG;
 use super::model::{
     AirportFrequency, AirportRecord, CompactCode, RunwayEndRecord, RunwayRecord,
     magnetic_heading_deg,
@@ -25,7 +26,7 @@ pub use reader::decode_records;
 /// The first eight bytes of every `SIMAPT01` pack.
 pub const MAGIC: &[u8; 8] = b"SIMAPT01";
 /// The layout version this codec writes and reads.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 /// Coordinate units per degree (`1e7`).
 pub const COORD_SCALE: f64 = 1e7;
 /// Glide path left implied, degrees.
@@ -33,14 +34,20 @@ pub(crate) const IMPLIED_GLIDEPATH_DEG: f32 = 3.0;
 
 pub(crate) const AIRPORT_TOWERED: u8 = 1;
 pub(crate) const AIRPORT_HARD: u8 = 1 << 1;
-pub(crate) const RUNWAY_LIGHTED: u8 = 1;
-pub(crate) const RUNWAY_ID_IMPLIED: u8 = 1 << 1;
+pub(crate) const LGT_SCHEDULE_MASK: u8 = 0x07;
+pub(crate) const LGT_HAS_PCL_FREQ: u8 = 1 << 3;
+pub(crate) const LGT_HAS_PCL_GROUPS: u8 = 1 << 4;
+pub(crate) const LGT_HAS_CONT_GROUPS: u8 = 1 << 5;
+pub(crate) const RUNWAY_EDGE_MASK: u8 = 0x0F;
+pub(crate) const RUNWAY_ID_IMPLIED: u8 = 1 << 4;
 pub(crate) const END_ILS: u8 = 1;
-pub(crate) const END_VGSI: u8 = 1 << 1;
-pub(crate) const END_LIGHTS: u8 = 1 << 2;
-pub(crate) const END_DISPLACED: u8 = 1 << 3;
-pub(crate) const END_GLIDEPATH: u8 = 1 << 4;
-pub(crate) const END_MAGNETIC: u8 = 1 << 5;
+pub(crate) const END_REIL: u8 = 1 << 1;
+pub(crate) const END_CENTERLINE: u8 = 1 << 2;
+pub(crate) const END_TDZ: u8 = 1 << 3;
+pub(crate) const END_DISPLACED: u8 = 1 << 4;
+pub(crate) const END_GLIDEPATH: u8 = 1 << 5;
+pub(crate) const END_MAGNETIC: u8 = 1 << 6;
+pub(crate) const END_VGSI_SECTOR: u8 = 1 << 7;
 
 /// The authority byte of `source`.
 pub(crate) fn authority_byte(source: AuthoritySource) -> u8 {
@@ -203,6 +210,33 @@ impl Writer {
         for part in record.effective_ymd {
             self.u16(part);
         }
+        let lgt = &record.lighting;
+        let lgt_flags = (lgt.schedule as u8 & LGT_SCHEDULE_MASK)
+            | if lgt.pcl_freq_khz.is_some() {
+                LGT_HAS_PCL_FREQ
+            } else {
+                0
+            }
+            | if !lgt.pcl_groups.is_empty() {
+                LGT_HAS_PCL_GROUPS
+            } else {
+                0
+            }
+            | if !lgt.continuous_groups.is_empty() {
+                LGT_HAS_CONT_GROUPS
+            } else {
+                0
+            };
+        self.u8(lgt_flags);
+        if let Some(khz) = lgt.pcl_freq_khz {
+            self.u32(khz);
+        }
+        if !lgt.pcl_groups.is_empty() {
+            self.u8(lgt.pcl_groups.0);
+        }
+        if !lgt.continuous_groups.is_empty() {
+            self.u8(lgt.continuous_groups.0);
+        }
         let runways = u8::try_from(record.runways.len())
             .map_err(|_| FlightbagError::InvalidAirportPack("airport runways exceed u8"))?;
         self.u8(runways);
@@ -222,8 +256,8 @@ impl Writer {
     fn runway(&mut self, runway: &RunwayRecord, mag_var_deg: f32) {
         let [a, b] = &runway.ends;
         let implied = CompactCode::joined(a.designator, b.designator) == Some(runway.id);
-        let lighted = if runway.lighted { RUNWAY_LIGHTED } else { 0 };
-        self.u8(lighted | if implied { RUNWAY_ID_IMPLIED } else { 0 });
+        let edge = (runway.edge_lights as u8) & RUNWAY_EDGE_MASK;
+        self.u8(edge | if implied { RUNWAY_ID_IMPLIED } else { 0 });
         if !implied {
             self.code(Some(runway.id));
         }
@@ -245,17 +279,26 @@ impl Writer {
         let explicit_magnetic = end.magnetic_heading_deg.to_bits() != derived.to_bits();
         let displaced = end.displaced_threshold_m.to_bits() != 0.0_f32.to_bits();
         let glidepath = end.glidepath_deg.to_bits() != IMPLIED_GLIDEPATH_DEG.to_bits();
+        let explicit_sector = end.vgsi_azimuth_deg != DEFAULT_VGSI_AZIMUTH_DEG;
         let flags = [
             (end.has_ils, END_ILS),
-            (end.has_vgsi, END_VGSI),
-            (end.has_approach_lights, END_LIGHTS),
+            (end.has_reil, END_REIL),
+            (end.has_centerline_lights, END_CENTERLINE),
+            (end.has_tdz_lights, END_TDZ),
             (displaced, END_DISPLACED),
             (glidepath, END_GLIDEPATH),
             (explicit_magnetic, END_MAGNETIC),
+            (explicit_sector, END_VGSI_SECTOR),
         ]
         .into_iter()
         .fold(0, |flags, (set, bit)| if set { flags | bit } else { flags });
         self.u8(flags);
+        self.u8(end.vgsi.to_u8());
+        self.u8(end.approach_lights as u8);
+        if explicit_sector {
+            self.u8(end.vgsi_azimuth_deg[0]);
+            self.u8(end.vgsi_azimuth_deg[1]);
+        }
         if displaced {
             self.f32(end.displaced_threshold_m);
         }

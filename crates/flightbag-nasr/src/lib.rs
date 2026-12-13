@@ -31,7 +31,7 @@ use thiserror::Error;
 pub use airports::{
     AirportRenewalSource, AirportsCompileError, FaaNasrCsv, ICONIC_AIRPORTS, OurAirportsCsv,
     OurAirportsName, RenewalScope, compile_airports, our_airports_us_names, parse_faa_nasr,
-    parse_our_airports, renew_airport_database,
+    parse_faa_nasr_zip, parse_our_airports, renew_airport_database,
 };
 pub use charts::{
     ChartProbeReport, HarvestedRasterPyramid, RasterChartSeries, ResolvedChartCycle,

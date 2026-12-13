@@ -3,8 +3,9 @@
 
 use flightbag_core::airport::geometry::bearing_and_distance;
 use flightbag_core::{
-    AerodromeTier, AirportFrequency, AirportIds, AirportRecord, AuthoritySource, CompactCode,
-    FrequencyRole, RunwayEndRecord, RunwayRecord, RunwaySurfaceKind, facility_code_of,
+    AerodromeTier, AirportFrequency, AirportIds, AirportLightingPolicy, AirportRecord,
+    ApproachLightSystem, AuthoritySource, CompactCode, FrequencyRole, RunwayEdgeLightIntensity,
+    RunwayEndRecord, RunwayRecord, RunwaySurfaceKind, VgsiSystem, facility_code_of,
     magnetic_heading_deg,
 };
 
@@ -29,8 +30,12 @@ pub(crate) struct SurveyedEnd {
     pub(crate) displaced_threshold_m: f32,
     pub(crate) glidepath_deg: Option<f32>,
     pub(crate) has_ils: bool,
-    pub(crate) has_vgsi: bool,
-    pub(crate) has_approach_lights: bool,
+    pub(crate) vgsi: VgsiSystem,
+    pub(crate) vgsi_azimuth_deg: [u8; 2],
+    pub(crate) approach_lights: ApproachLightSystem,
+    pub(crate) has_reil: bool,
+    pub(crate) has_centerline_lights: bool,
+    pub(crate) has_tdz_lights: bool,
 }
 
 /// One runway as a source lists it.
@@ -40,7 +45,7 @@ pub(crate) struct SurveyedRunway {
     pub(crate) length_m: f32,
     pub(crate) width_m: f32,
     pub(crate) surface: RunwaySurfaceKind,
-    pub(crate) lighted: bool,
+    pub(crate) edge_lights: RunwayEdgeLightIntensity,
     pub(crate) ends: [SurveyedEnd; 2],
 }
 
@@ -54,7 +59,7 @@ impl SurveyedRunway {
             length_m: self.length_m,
             width_m: self.width_m,
             surface: self.surface,
-            lighted: self.lighted,
+            edge_lights: self.edge_lights,
             ends: [
                 end_record(&a, &b, field_msl_m, mag_var_deg),
                 end_record(&b, &a, field_msl_m, mag_var_deg),
@@ -82,8 +87,12 @@ fn end_record(
         magnetic_heading_deg: magnetic_heading_deg(true_heading_deg, mag_var_deg),
         glidepath_deg: end.glidepath_deg.unwrap_or(DEFAULT_GLIDEPATH_DEG),
         has_ils: end.has_ils,
-        has_vgsi: end.has_vgsi,
-        has_approach_lights: end.has_approach_lights,
+        vgsi: end.vgsi,
+        vgsi_azimuth_deg: end.vgsi_azimuth_deg,
+        approach_lights: end.approach_lights,
+        has_reil: end.has_reil,
+        has_centerline_lights: end.has_centerline_lights,
+        has_tdz_lights: end.has_tdz_lights,
     }
 }
 
@@ -137,6 +146,7 @@ pub(crate) struct RecordParts {
     pub(crate) towered: bool,
     pub(crate) authority: AuthoritySource,
     pub(crate) effective_ymd: [u16; 3],
+    pub(crate) lighting: AirportLightingPolicy,
     pub(crate) runways: Vec<SurveyedRunway>,
     pub(crate) frequencies: Vec<ListedFrequency>,
 }
@@ -187,6 +197,7 @@ impl RecordParts {
             hard_surface: false,
             authority: self.authority,
             effective_ymd: self.effective_ymd,
+            lighting: self.lighting,
             runways,
             frequencies: frequency_list(self.frequencies),
         };

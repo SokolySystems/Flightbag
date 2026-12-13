@@ -2,8 +2,9 @@ use std::fs;
 use std::io::Cursor;
 
 use flightbag_core::{
-    AerodromeTier, AirportDatabase, AirportFrequency, AuthoritySource, FrequencyRole,
-    RunwaySurfaceKind,
+    AerodromeTier, AirportDatabase, AirportFrequency, ApproachLightSystem, AuthoritySource,
+    FrequencyRole, LightGroupMask, LightingSchedule, RunwayEdgeLightIntensity, RunwaySurfaceKind,
+    VgsiSide, VgsiSystem,
 };
 
 use super::assemble::{parse_ymd, title_case};
@@ -13,12 +14,12 @@ use super::{
 };
 use crate::waypoints::csv_table::CsvStream;
 
-const APT_BASE: &str = "\u{feff}\"EFF_DATE\",\"SITE_NO\",\"SITE_TYPE_CODE\",\"STATE_CODE\",\"ARPT_ID\",\"CITY\",\"COUNTRY_CODE\",\"ARPT_NAME\",\"OWNERSHIP_TYPE_CODE\",\"FACILITY_USE_CODE\",\"LAT_DECIMAL\",\"LONG_DECIMAL\",\"ELEV\",\"MAG_VARN\",\"MAG_HEMIS\",\"ARPT_STATUS\",\"TWR_TYPE_CODE\",\"ICAO_ID\"\r
-\"2026/10/29\",\"001.\",\"A\",\"NJ\",\"T01\",\"TESTVILLE\",\"US\",\"SMITH, JONES \"\"FIELD\"\"\",\"PU\",\"PU\",40.5,-74.5,100,13,\"W\",\"O\",\"NON-ATCT\",\"\"\r
-\"2026/10/29\",\"002.\",\"A\",\"CA\",\"T02\",\"EASTON\",\"US\",\"EAST INTL\",\"PU\",\"PU\",34.0,-118.0,328.1,11,\"E\",\"O\",\"ATCT\",\"KTWO\"\r
-\"2026/10/29\",\"003.\",\"A\",\"DE\",\"T03\",\"BASE\",\"US\",\"MIL AFB\",\"MA\",\"PR\",39.0,-75.0,10,12,\"W\",\"O\",\"ATCT-RAPCON\",\"KMIL\"\r
-\"2026/10/29\",\"004.\",\"A\",\"NJ\",\"T04\",\"PRIVATE\",\"US\",\"FARM\",\"PR\",\"PR\",40.0,-74.0,10,12,\"W\",\"O\",\"NON-ATCT\",\"\"\r
-\"2026/10/29\",\"005.\",\"A\",\"NJ\",\"T05\",\"CLOSED\",\"US\",\"GONE\",\"PU\",\"PU\",40.1,-74.1,10,12,\"W\",\"CI\",\"NON-ATCT\",\"\"\r
+const APT_BASE: &str = "\u{feff}\"EFF_DATE\",\"SITE_NO\",\"SITE_TYPE_CODE\",\"STATE_CODE\",\"ARPT_ID\",\"CITY\",\"COUNTRY_CODE\",\"ARPT_NAME\",\"OWNERSHIP_TYPE_CODE\",\"FACILITY_USE_CODE\",\"LAT_DECIMAL\",\"LONG_DECIMAL\",\"ELEV\",\"MAG_VARN\",\"MAG_HEMIS\",\"ARPT_STATUS\",\"TWR_TYPE_CODE\",\"ICAO_ID\",\"LGT_SKED\"\r
+\"2026/10/29\",\"001.\",\"A\",\"NJ\",\"T01\",\"TESTVILLE\",\"US\",\"SMITH, JONES \"\"FIELD\"\"\",\"PU\",\"PU\",40.5,-74.5,100,13,\"W\",\"O\",\"NON-ATCT\",\"\",\"SEE RMK\"\r
+\"2026/10/29\",\"002.\",\"A\",\"CA\",\"T02\",\"EASTON\",\"US\",\"EAST INTL\",\"PU\",\"PU\",34.0,-118.0,328.1,11,\"E\",\"O\",\"ATCT\",\"KTWO\",\"DUSK-DAWN\"\r
+\"2026/10/29\",\"003.\",\"A\",\"DE\",\"T03\",\"BASE\",\"US\",\"MIL AFB\",\"MA\",\"PR\",39.0,-75.0,10,12,\"W\",\"O\",\"ATCT-RAPCON\",\"KMIL\",\"CONT\"\r
+\"2026/10/29\",\"004.\",\"A\",\"NJ\",\"T04\",\"PRIVATE\",\"US\",\"FARM\",\"PR\",\"PR\",40.0,-74.0,10,12,\"W\",\"O\",\"NON-ATCT\",\"\",\"\"\r
+\"2026/10/29\",\"005.\",\"A\",\"NJ\",\"T05\",\"CLOSED\",\"US\",\"GONE\",\"PU\",\"PU\",40.1,-74.1,10,12,\"W\",\"CI\",\"NON-ATCT\",\"\",\"\"\r
 ";
 
 const APT_RWY: &str = "\"EFF_DATE\",\"SITE_NO\",\"RWY_ID\",\"RWY_LEN\",\"RWY_WIDTH\",\"SURFACE_TYPE_CODE\",\"RWY_LGT_CODE\"
@@ -31,20 +32,26 @@ const APT_RWY: &str = "\"EFF_DATE\",\"SITE_NO\",\"RWY_ID\",\"RWY_LEN\",\"RWY_WID
 \"2026/10/29\",\"005.\",\"03/21\",2000,30,\"ASPH\",\"\"
 ";
 
-const APT_RWY_END: &str = "\"SITE_NO\",\"RWY_ID\",\"RWY_END_ID\",\"LAT_DECIMAL\",\"LONG_DECIMAL\",\"RWY_END_ELEV\",\"DISPLACED_THR_LEN\",\"VISUAL_GLIDE_PATH_ANGLE\",\"ILS_TYPE\",\"VGSI_CODE\",\"APCH_LGT_SYSTEM_CODE\"
-\"001.\",\"07/25\",\"07\",40.499,-74.505,98.5,200,,\"\",\"\",\"\"
-\"001.\",\"07/25\",\"25\",40.501,-74.495,,,3.5,\"\",\"P2L\",\"NONE\"
-\"001.\",\"H1\",\"H1\",40.5,-74.5,100,,,\"\",\"\",\"\"
-\"001.\",\"18/36\",\"18\",40.51,-74.5,100,,,\"\",\"\",\"\"
-\"001.\",\"18/36\",\"36\",40.508,-74.5,100,,,\"\",\"\",\"\"
-\"002.\",\"09/27\",\"09\",34.0,-118.02,320,,3,\"ILS/DME\",\"P4L\",\"ALSF2\"
-\"002.\",\"09/27\",\"27\",34.0,-117.98,330,,3,\"\",\"P4L\",\"MALSR\"
-\"003.\",\"01/19\",\"01\",38.99,-75.0,9,,,\"ILS\",\"\",\"\"
-\"003.\",\"01/19\",\"19\",39.01,-75.0,11,,,\"\",\"\",\"\"
-\"004.\",\"02/20\",\"02\",39.99,-74.0,10,,,\"\",\"\",\"\"
-\"004.\",\"02/20\",\"20\",40.0,-74.0,10,,,\"\",\"\",\"\"
-\"005.\",\"03/21\",\"03\",40.09,-74.1,10,,,\"\",\"\",\"\"
-\"005.\",\"03/21\",\"21\",40.1,-74.1,10,,,\"\",\"\",\"\"
+const APT_RWY_END: &str = "\"SITE_NO\",\"RWY_ID\",\"RWY_END_ID\",\"LAT_DECIMAL\",\"LONG_DECIMAL\",\"RWY_END_ELEV\",\"DISPLACED_THR_LEN\",\"VISUAL_GLIDE_PATH_ANGLE\",\"ILS_TYPE\",\"VGSI_CODE\",\"APCH_LGT_SYSTEM_CODE\",\"RWY_END_LGTS_FLAG\",\"CNTRLN_LGTS_AVBL_FLAG\",\"TDZ_LGT_AVBL_FLAG\"
+\"001.\",\"07/25\",\"07\",40.499,-74.505,98.5,200,,\"\",\"\",\"\",\"N\",\"N\",\"N\"
+\"001.\",\"07/25\",\"25\",40.501,-74.495,,,3.5,\"\",\"P2L\",\"NONE\",\"Y\",\"N\",\"N\"
+\"001.\",\"H1\",\"H1\",40.5,-74.5,100,,,\"\",\"\",\"\",\"\",\"\",\"\"
+\"001.\",\"18/36\",\"18\",40.51,-74.5,100,,,\"\",\"\",\"\",\"\",\"\",\"\"
+\"001.\",\"18/36\",\"36\",40.508,-74.5,100,,,\"\",\"\",\"\",\"\",\"\",\"\"
+\"002.\",\"09/27\",\"09\",34.0,-118.02,320,,3,\"ILS/DME\",\"P4L\",\"ALSF2\",\"N\",\"Y\",\"Y\"
+\"002.\",\"09/27\",\"27\",34.0,-117.98,330,,3,\"\",\"P4R\",\"MALSR\",\"Y\",\"N\",\"N\"
+\"003.\",\"01/19\",\"01\",38.99,-75.0,9,,,\"ILS\",\"V4L\",\"ALSF1\",\"N\",\"Y\",\"N\"
+\"003.\",\"01/19\",\"19\",39.01,-75.0,11,,,\"\",\"\",\"\",\"N\",\"N\",\"N\"
+\"004.\",\"02/20\",\"02\",39.99,-74.0,10,,,\"\",\"\",\"\",\"\",\"\",\"\"
+\"004.\",\"02/20\",\"20\",40.0,-74.0,10,,,\"\",\"\",\"\",\"\",\"\",\"\"
+\"005.\",\"03/21\",\"03\",40.09,-74.1,10,,,\"\",\"\",\"\",\"\",\"\",\"\"
+\"005.\",\"03/21\",\"21\",40.1,-74.1,10,,,\"\",\"\",\"\",\"\",\"\",\"\"
+";
+
+const APT_RMK: &str = "\"SITE_NO\",\"REMARK\"
+\"001.\",\"ACTIVATE MIRL RWY 07/25 AND REIL RWY 25 - CTAF. PAPI RWY 25 OPR CONSLY.\"
+\"001.\",\"PAPI RWY 25 UNUSABLE BYD 7 DEGS LEFT AND 6 DEGS RIGHT OF CNTRLN.\"
+\"002.\",\"ACTIVATE MALSR RWY 27 - 118.325.\"
 ";
 
 const FRQ: &str =
@@ -64,6 +71,7 @@ fn nasr() -> Vec<flightbag_core::AirportRecord> {
         apt_base: APT_BASE,
         apt_rwy: APT_RWY,
         apt_rwy_end: APT_RWY_END,
+        apt_rmk: Some(APT_RMK),
         frq: Some(FRQ),
     })
     .unwrap()
@@ -120,7 +128,8 @@ fn nasr_values_convert_feet_variation_names_and_frequencies() {
     assert_eq!(t01.runways.len(), 1);
     let runway = &t01.runways[0];
     assert_eq!(runway.surface, RunwaySurfaceKind::Turf);
-    assert!(!runway.lighted);
+    assert_eq!(runway.edge_lights, RunwayEdgeLightIntensity::None);
+    assert!(!runway.is_lighted());
     assert!((runway.length_m - 914.4).abs() < 1e-3 && (runway.width_m - 15.24).abs() < 1e-3);
     let [r07, r25] = &runway.ends;
     assert!((r07.elevation_msl_m - 98.5 * 0.3048).abs() < 1e-4);
@@ -128,7 +137,25 @@ fn nasr_values_convert_feet_variation_names_and_frequencies() {
     assert!((r07.displaced_threshold_m - 60.96).abs() < 1e-4);
     assert_eq!(r07.glidepath_deg, 3.0);
     assert_eq!(r25.glidepath_deg, 3.5);
-    assert!(r25.has_vgsi && !r25.has_approach_lights && !r25.has_ils);
+    assert_eq!(
+        r25.vgsi,
+        VgsiSystem::Apapi2 {
+            side: VgsiSide::Left
+        }
+    );
+    assert_eq!(r25.vgsi_azimuth_deg, [7, 6]);
+    assert_eq!(r25.approach_lights, ApproachLightSystem::None);
+    assert!(r25.has_reil && !r25.has_ils);
+    assert_eq!(t01.lighting.schedule, LightingSchedule::SeeRemarks);
+    assert_eq!(t01.lighting.pcl_freq_khz, Some(122_800));
+    assert!(t01.lighting.pcl_groups.contains(LightGroupMask::EDGE));
+    assert!(t01.lighting.pcl_groups.contains(LightGroupMask::REIL));
+    assert!(
+        t01.lighting
+            .continuous_groups
+            .contains(LightGroupMask::VGSI)
+    );
+    assert!(!t01.lighting.pcl_groups.contains(LightGroupMask::VGSI));
     let expected_true = r07.true_heading_deg;
     assert!((r07.magnetic_heading_deg - (expected_true + 13.0)).abs() < 1e-4);
     assert!(((r25.true_heading_deg - expected_true).rem_euclid(360.0) - 180.0).abs() < 0.1);
@@ -150,7 +177,36 @@ fn nasr_values_convert_feet_variation_names_and_frequencies() {
     let t02 = &records[1];
     assert!(t02.towered && t02.hard_surface);
     assert_eq!(t02.tier, AerodromeTier::Tier1Major);
-    assert!(t02.runways[0].ends[0].has_ils && t02.runways[0].ends[0].has_approach_lights);
+    assert_eq!(t02.runways[0].edge_lights, RunwayEdgeLightIntensity::High);
+    assert!(t02.runways[0].ends[0].has_ils);
+    assert_eq!(
+        t02.runways[0].ends[0].approach_lights,
+        ApproachLightSystem::Alsf2
+    );
+    assert!(t02.runways[0].ends[0].has_centerline_lights && t02.runways[0].ends[0].has_tdz_lights);
+    assert_eq!(
+        t02.runways[0].ends[1].vgsi,
+        VgsiSystem::Papi4 {
+            side: VgsiSide::Right
+        }
+    );
+    assert_eq!(
+        t02.runways[0].ends[1].approach_lights,
+        ApproachLightSystem::Malsr
+    );
+    assert_eq!(t02.lighting.pcl_freq_khz, Some(118_325));
+    let t03 = &records[2];
+    assert_eq!(
+        t03.runways[0].ends[0].vgsi,
+        VgsiSystem::Vasi {
+            bars: 2,
+            side: VgsiSide::Left
+        }
+    );
+    assert_eq!(
+        t03.runways[0].ends[0].approach_lights,
+        ApproachLightSystem::Alsf1
+    );
     assert_eq!(t02.runways[0].surface, RunwaySurfaceKind::Asphalt);
     assert_eq!(
         t02.primary_frequency_mhz(),
@@ -206,6 +262,7 @@ fn our_airports_compile_and_cycle_renewal_round_trips() {
             apt_base: &renewed_base,
             apt_rwy: &renewed_rwy,
             apt_rwy_end: APT_RWY_END,
+            apt_rmk: Some(APT_RMK),
             frq: Some(FRQ),
         },
     )

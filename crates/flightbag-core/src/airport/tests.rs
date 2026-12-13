@@ -5,9 +5,10 @@ use world_core::WGS84;
 
 use super::pack::crc32;
 use super::{
-    AerodromeTier, AirportDatabase, AirportFrequency, AirportIds, AirportRecord, CompactCode,
-    FrequencyRole, RunwayEndRecord, RunwayRecord, RunwaySurfaceKind, facility_code_of,
-    magnetic_heading_deg,
+    AerodromeTier, AirportDatabase, AirportFrequency, AirportIds, AirportLightingPolicy,
+    AirportRecord, ApproachLightSystem, CompactCode, DEFAULT_VGSI_AZIMUTH_DEG, FrequencyRole,
+    LightGroupMask, LightingSchedule, RunwayEdgeLightIntensity, RunwayEndRecord, RunwayRecord,
+    RunwaySurfaceKind, VgsiSide, VgsiSystem, facility_code_of, magnetic_heading_deg,
 };
 use crate::{AuthoritySource, FlightbagError, VerticalDatum};
 
@@ -30,8 +31,14 @@ fn sample_airport() -> AirportRecord {
         magnetic_heading_deg: magnetic_heading_deg(90.0, 11.0),
         glidepath_deg: 3.0,
         has_ils: true,
-        has_vgsi: true,
-        has_approach_lights: true,
+        vgsi: VgsiSystem::Papi4 {
+            side: VgsiSide::Left,
+        },
+        vgsi_azimuth_deg: [8, 7],
+        approach_lights: ApproachLightSystem::Alsf2,
+        has_reil: false,
+        has_centerline_lights: true,
+        has_tdz_lights: true,
     };
     let end_27 = RunwayEndRecord {
         designator: CompactCode::parse("27").unwrap(),
@@ -43,15 +50,21 @@ fn sample_airport() -> AirportRecord {
         magnetic_heading_deg: magnetic_heading_deg(270.0, 11.0),
         glidepath_deg: 3.4,
         has_ils: false,
-        has_vgsi: true,
-        has_approach_lights: false,
+        vgsi: VgsiSystem::Apapi2 {
+            side: VgsiSide::Right,
+        },
+        vgsi_azimuth_deg: DEFAULT_VGSI_AZIMUTH_DEG,
+        approach_lights: ApproachLightSystem::Malsr,
+        has_reil: true,
+        has_centerline_lights: false,
+        has_tdz_lights: false,
     };
     let runway = RunwayRecord {
         id: CompactCode::parse("09/27").unwrap(),
         length_m: 3048.0,
         width_m: 45.72,
         surface: RunwaySurfaceKind::Asphalt,
-        lighted: true,
+        edge_lights: RunwayEdgeLightIntensity::High,
         ends: [end_09, end_27],
     };
     let mut rec = AirportRecord {
@@ -71,6 +84,12 @@ fn sample_airport() -> AirportRecord {
         hard_surface: true,
         authority: AuthoritySource::FaaNasr,
         effective_ymd: [2026, 10, 29],
+        lighting: AirportLightingPolicy {
+            schedule: LightingSchedule::SeeRemarks,
+            pcl_freq_khz: Some(118_325),
+            pcl_groups: LightGroupMask::EDGE.union(LightGroupMask::REIL),
+            continuous_groups: LightGroupMask::VGSI,
+        },
         runways: Box::from([runway]),
         frequencies: Box::from([AirportFrequency {
             role: FrequencyRole::Tower,
@@ -121,6 +140,30 @@ fn a_pack_round_trips_records_to_the_centimetre() {
             + (t_ecef.z_m - a_ecef.z_m).powi(2),
     );
     assert!((chord_shift - r09.displaced_threshold_m).abs() < 0.5);
+    assert_eq!(r09.edge_lights, RunwayEdgeLightIntensity::High);
+    assert_eq!(
+        r09.vgsi,
+        VgsiSystem::Papi4 {
+            side: VgsiSide::Left
+        }
+    );
+    assert_eq!(r09.vgsi_azimuth_deg, [8, 7]);
+    assert_eq!(r09.approach_lights, ApproachLightSystem::Alsf2);
+    assert!(r09.has_centerline_lights && r09.has_tdz_lights && !r09.has_reil);
+    assert_eq!(
+        r09.reciprocal_vgsi,
+        VgsiSystem::Apapi2 {
+            side: VgsiSide::Right
+        }
+    );
+    assert_eq!(r09.reciprocal_approach_lights, ApproachLightSystem::Malsr);
+    assert!(r09.reciprocal_has_reil);
+    assert_eq!(r09.lighting_policy.pcl_freq_khz, Some(118_325));
+    assert!(
+        r09.lighting_policy
+            .continuous_groups
+            .contains(LightGroupMask::VGSI)
+    );
 }
 
 #[test]

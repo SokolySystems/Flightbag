@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use std::io::Cursor;
 
 use flightbag_core::{
-    AirportIds, AirportRecord, AuthoritySource, CompactCode, FrequencyRole, RunwaySurfaceKind,
+    AirportIds, AirportLightingPolicy, AirportRecord, ApproachLightSystem, AuthoritySource,
+    CompactCode, DEFAULT_VGSI_AZIMUTH_DEG, FrequencyRole, LightingSchedule,
+    RunwayEdgeLightIntensity, RunwaySurfaceKind, VgsiSystem,
 };
 
 use super::AirportsCompileError;
@@ -13,6 +15,7 @@ use super::assemble::{
     FEET_TO_M, ListedFrequency, MIN_RUNWAY_FT, RecordParts, SurveyedEnd, SurveyedRunway,
     khz_of_mhz, parse_ymd,
 };
+use super::remarks::{SiteLightingRemarks, read_airport_remarks};
 use crate::waypoints::csv_table::CsvStream;
 
 /// The NASR CSV texts of one edition.
@@ -24,6 +27,8 @@ pub struct FaaNasrCsv<'a> {
     pub apt_rwy: &'a str,
     /// `APT_RWY_END.csv`: one row per runway end.
     pub apt_rwy_end: &'a str,
+    /// `APT_RMK.csv`: airport remarks for PCL frequencies, continuous lights, and VGSI sectors.
+    pub apt_rmk: Option<&'a str>,
     /// `FRQ.csv`, when frequencies are wanted.
     pub frq: Option<&'a str>,
 }
@@ -36,13 +41,17 @@ pub struct FaaNasrCsv<'a> {
 /// Returns [`AirportsCompileError`] if any CSV header is missing required columns
 /// or contains malformed quoting.
 pub fn parse_faa_nasr(csv: &FaaNasrCsv<'_>) -> Result<Vec<AirportRecord>, AirportsCompileError> {
-    let ends = read_runway_ends(csv.apt_rwy_end)?;
+    let remarks = match csv.apt_rmk {
+        Some(text) => read_airport_remarks(text)?,
+        None => BTreeMap::new(),
+    };
+    let ends = read_runway_ends(csv.apt_rwy_end, &remarks)?;
     let runways = read_runways(csv.apt_rwy, &ends)?;
     let frequencies = match csv.frq {
         Some(text) => read_frequencies(text)?,
         None => BTreeMap::new(),
     };
-    read_airports(csv.apt_base, &runways, &frequencies)
+    read_airports(csv.apt_base, &runways, &frequencies, &remarks)
 }
 
 fn feet(stream: &CsvStream, index: usize) -> Option<f32> {
@@ -51,7 +60,10 @@ fn feet(stream: &CsvStream, index: usize) -> Option<f32> {
 
 type EndIndex = BTreeMap<(String, String, CompactCode), SurveyedEnd>;
 
-fn read_runway_ends(text: &str) -> Result<EndIndex, AirportsCompileError> {
+fn read_runway_ends(
+    text: &str,
+    remarks: &BTreeMap<String, SiteLightingRemarks>,
+) -> Result<EndIndex, AirportsCompileError> {
     let mut reader = Cursor::new(text.as_bytes());
     let mut csv = CsvStream::new(&mut reader, "APT_RWY_END.csv")?;
     let [site, rwy, end_id, lat, lon, elev] = csv.require_cols([
@@ -69,6 +81,11 @@ fn read_runway_ends(text: &str) -> Result<EndIndex, AirportsCompileError> {
         "VGSI_CODE",
         "APCH_LGT_SYSTEM_CODE",
     ])?;
+    let [reil, rcll, tdzl] = csv.require_cols([
+        "RWY_END_LGTS_FLAG",
+        "CNTRLN_LGTS_AVBL_FLAG",
+        "TDZ_LGT_AVBL_FLAG",
+    ])?;
     let mut ends = BTreeMap::new();
     while csv.next_row(&mut reader)? {
         let (Some(designator), Some(lat_deg), Some(lon_deg)) = (
@@ -78,7 +95,13 @@ fn read_runway_ends(text: &str) -> Result<EndIndex, AirportsCompileError> {
         ) else {
             continue;
         };
-        let present = |index: usize| !matches!(csv.col(index).trim(), "" | "N" | "NONE" | "NSTD");
+        let site_no = csv.col(site).trim();
+        let flag_yes = |index: usize| csv.col(index).trim().eq_ignore_ascii_case("Y");
+        let vgsi_azimuth_deg = remarks
+            .get(site_no)
+            .map_or(DEFAULT_VGSI_AZIMUTH_DEG, |rmk| {
+                rmk.vgsi_sector_for(designator)
+            });
         let end = SurveyedEnd {
             designator,
             lat_deg,
@@ -89,12 +112,16 @@ fn read_runway_ends(text: &str) -> Result<EndIndex, AirportsCompileError> {
                 .number(glidepath)
                 .map(|deg| deg as f32)
                 .filter(|deg| *deg > 0.0),
-            has_ils: present(ils),
-            has_vgsi: present(vgsi),
-            has_approach_lights: present(lights),
+            has_ils: !matches!(csv.col(ils).trim(), "" | "N" | "NONE" | "NSTD"),
+            vgsi: VgsiSystem::from_nasr_code(csv.col(vgsi)),
+            vgsi_azimuth_deg,
+            approach_lights: ApproachLightSystem::from_nasr_code(csv.col(lights)),
+            has_reil: flag_yes(reil),
+            has_centerline_lights: flag_yes(rcll),
+            has_tdz_lights: flag_yes(tdzl),
         };
         let key = (
-            csv.col(site).trim().to_owned(),
+            site_no.to_owned(),
             csv.col(rwy).trim().to_owned(),
             designator,
         );
@@ -144,7 +171,7 @@ fn read_runways(
                 length_m: feet(&csv, len).unwrap_or(0.0),
                 width_m: feet(&csv, width).unwrap_or(0.0),
                 surface: RunwaySurfaceKind::from_code(csv.col(surface)),
-                lighted: !matches!(csv.col(lights).trim(), "" | "NONE"),
+                edge_lights: RunwayEdgeLightIntensity::from_nasr_code(csv.col(lights)),
                 ends: [end_a, end_b],
             });
     }
@@ -218,6 +245,7 @@ fn read_airports(
     text: &str,
     runways: &BTreeMap<String, Vec<SurveyedRunway>>,
     frequencies: &BTreeMap<String, Vec<ListedFrequency>>,
+    remarks: &BTreeMap<String, SiteLightingRemarks>,
 ) -> Result<Vec<AirportRecord>, AirportsCompileError> {
     let mut reader = Cursor::new(text.as_bytes());
     let mut csv = CsvStream::new(&mut reader, "APT_BASE.csv")?;
@@ -240,7 +268,8 @@ fn read_airports(
         "MAG_VARN",
         "MAG_HEMIS",
     ])?;
-    let [status, tower, icao] = csv.require_cols(["ARPT_STATUS", "TWR_TYPE_CODE", "ICAO_ID"])?;
+    let [status, tower, icao, lgt_sked] =
+        csv.require_cols(["ARPT_STATUS", "TWR_TYPE_CODE", "ICAO_ID", "LGT_SKED"])?;
     let mut records = Vec::new();
     while csv.next_row(&mut reader)? {
         let tower_type = csv.col(tower).trim();
@@ -251,7 +280,8 @@ fn read_airports(
             csv.col(ownership).trim(),
             tower_type,
         );
-        let site_runways = runways.get(csv.col(site).trim());
+        let site_no = csv.col(site).trim();
+        let site_runways = runways.get(site_no);
         let arpt_id_str = csv.col(arpt_id).trim();
         let ids = AirportIds::new(
             CompactCode::parse(csv.col(icao)),
@@ -264,6 +294,15 @@ fn read_airports(
             continue;
         };
         let variation = csv.number(var).unwrap_or(0.0) as f32;
+        let site_freqs = frequencies.get(arpt_id_str).cloned().unwrap_or_default();
+        let schedule = LightingSchedule::from_nasr_code(csv.col(lgt_sked));
+        let lighting = remarks.get(site_no).map_or(
+            AirportLightingPolicy {
+                schedule,
+                ..AirportLightingPolicy::default()
+            },
+            |rmk| rmk.to_policy(schedule, &site_freqs),
+        );
         let parts = RecordParts {
             ids,
             name: csv.col(name).trim().to_owned(),
@@ -281,8 +320,9 @@ fn read_airports(
             towered: tower_type.starts_with("ATCT"),
             authority: AuthoritySource::FaaNasr,
             effective_ymd,
+            lighting,
             runways: site_runways.clone(),
-            frequencies: frequencies.get(arpt_id_str).cloned().unwrap_or_default(),
+            frequencies: site_freqs,
         };
         records.extend(parts.finish());
     }

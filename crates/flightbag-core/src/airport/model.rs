@@ -6,6 +6,9 @@ use core::fmt;
 
 use libm::fmodf;
 
+use super::lighting::{
+    AirportLightingPolicy, ApproachLightSystem, RunwayEdgeLightIntensity, VgsiSystem,
+};
 use crate::{AuthoritySource, FacilityCode};
 
 /// Handle to one record in an [`super::AirportDatabase`]; valid only for the
@@ -382,10 +385,18 @@ pub struct RunwayEndRecord {
     pub glidepath_deg: f32,
     /// An ILS (or LOC/GS family) approach serves this end.
     pub has_ils: bool,
-    /// A visual glide slope indicator (PAPI / VASI) serves this end.
-    pub has_vgsi: bool,
-    /// An approach lighting system serves this end.
-    pub has_approach_lights: bool,
+    /// Visual glide slope indicator system (`P4L`, `P2L`, `V4L`, etc.).
+    pub vgsi: VgsiSystem,
+    /// Usable VGSI horizontal azimuth half-sectors `[left_deg, right_deg]` (default `[10, 10]`).
+    pub vgsi_azimuth_deg: [u8; 2],
+    /// Structured approach lighting system (`ALSF2`, `MALSR`, `ODALS`, etc.).
+    pub approach_lights: ApproachLightSystem,
+    /// Runway End Identifier Lights (`REIL`) are installed on this end.
+    pub has_reil: bool,
+    /// Runway Centerline Lights (`RCLL`) are installed for this end.
+    pub has_centerline_lights: bool,
+    /// Touchdown Zone Lights (`TDZL`) are installed for this end.
+    pub has_tdz_lights: bool,
 }
 
 /// One runway: dimensions, surface and its two ends.
@@ -399,10 +410,18 @@ pub struct RunwayRecord {
     pub width_m: f32,
     /// Surface material.
     pub surface: RunwaySurfaceKind,
-    /// Edge lighting is installed.
-    pub lighted: bool,
+    /// Runway edge lighting intensity class (`HIRL` / `MIRL` / `LIRL` / `NSTD` / `None`).
+    pub edge_lights: RunwayEdgeLightIntensity,
     /// The two ends, in the order the identifier names them.
     pub ends: [RunwayEndRecord; 2],
+}
+
+impl RunwayRecord {
+    /// Whether edge lighting is installed on this runway.
+    #[must_use]
+    pub const fn is_lighted(&self) -> bool {
+        self.edge_lights.is_lighted()
+    }
 }
 
 /// One airport in the database.
@@ -441,6 +460,8 @@ pub struct AirportRecord {
     pub authority: AuthoritySource,
     /// Effective date of that authority's edition, `[year, month, day]`.
     pub effective_ymd: [u16; 3],
+    /// Airport-wide lighting schedule and Pilot-Controlled Lighting (PCL) policy.
+    pub lighting: AirportLightingPolicy,
     /// Runways with two surveyed ends.
     pub runways: Box<[RunwayRecord]>,
     /// Published frequencies, each role's primary first.
