@@ -220,3 +220,21 @@ may_replace_published() {
     || problem "$slot" "$product $date: uploading $marker failed"
   return 1
 }
+
+# Lists Release tags with retries so a transient GitHub API error does not read as zero releases.
+gh_release_list() {
+  local attempt=1 out
+  while true; do
+    if out="$("$GH" release list --limit 200 --json tagName --jq '.[].tagName')"; then
+      printf '%s\n' "$out"
+      return 0
+    fi
+    if [ "$attempt" -ge 3 ]; then
+      echo "::error::gh release list failed after $attempt attempts" >&2
+      return 1
+    fi
+    warn "gh release list failed (attempt $attempt); retrying"
+    sleep "${GH_RETRY_DELAY_SECS:-2}"
+    attempt=$((attempt + 1))
+  done
+}

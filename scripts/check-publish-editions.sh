@@ -226,4 +226,27 @@ rm "$FAKE_GH_ROOT/airac-2026-10-29/vfr_sectional_chartpack.upstream.json"
 run_publisher "2026-11-24T05:00:00Z" FORCE_DEPLOY=true || fail "unmarked chart-set run exited non-zero"
 expect_json "$site/manifest.json" '[.entries[] | select(.authority == "faa_vfr_sectional_chartpack")] | length == 0' "a set without its marker must not be listed"
 
+# Transient gh release list failures recover on retry; persistent failures abort loudly.
+reset_world
+run_publisher "2026-11-24T04:00:00Z" || fail "pre-retry setup run exited non-zero"
+deploy_if_staged
+printf '2\n' >"$scratch/list-fails"
+run_publisher "2026-11-24T05:00:00Z" FAKE_GH_LIST_FAILS="$scratch/list-fails" GH_RETRY_DELAY_SECS=0 \
+    || { cat "$scratch/run.log" >&2; fail "transient gh release list failures must recover on retry"; }
+expect_output 'required_failed=false' "transient gh release list retry"
+expect_output 'deploy=false' "transient gh release list retry"
+grep -q '::warning::gh release list failed (attempt 2); retrying' "$scratch/run.log" \
+    || { cat "$scratch/run.log" >&2; fail "retry warning must be logged"; }
+
+printf '3\n' >"$scratch/list-fails"
+if run_publisher "2026-11-24T05:00:00Z" FAKE_GH_LIST_FAILS="$scratch/list-fails" GH_RETRY_DELAY_SECS=0; then
+    fail "persistent gh release list failures must abort"
+fi
+grep -q '::error::gh release list failed after 3 attempts' "$scratch/run.log" \
+    || { cat "$scratch/run.log" >&2; fail "persistent failure must log explicit error"; }
+if grep -q 'no effective edition is published' "$scratch/run.log"; then
+    cat "$scratch/run.log" >&2
+    fail "persistent gh release list failure must not emit misleading missing-edition errors"
+fi
+
 echo "publish-editions checks passed"
