@@ -352,6 +352,8 @@ pub fn fetch_dtpp_metafile(
 /// Parses `d-TPP_Metafile.xml` at `xml_path`, filtering to `airports` (or all airports when empty)
 /// and target chart codes (`APD`, `IAP`, `DP`, `ODP`, `SID`, `STAR`).
 ///
+/// Deleted records (`<useraction>D</useraction>` or `DELETED_JOB.PDF`) are skipped.
+///
 /// # Errors
 ///
 /// Returns [`DtppCompileError`] on XML errors or cycle attribute mismatch.
@@ -898,6 +900,7 @@ struct RecordScratch {
     chart_name: String,
     pdf_name: String,
     cifp_ident: String,
+    useraction: String,
 }
 
 impl RecordScratch {
@@ -907,6 +910,7 @@ impl RecordScratch {
             "chart_name" => self.chart_name.push_str(text),
             "pdf_name" => self.pdf_name.push_str(text),
             "faanfd18" => self.cifp_ident.push_str(text),
+            "useraction" => self.useraction.push_str(text),
             _ => {}
         }
     }
@@ -917,6 +921,9 @@ impl RecordScratch {
         faa_ident: &str,
         icao_ident: &str,
     ) -> Option<ParsedDtppRecord> {
+        if self.useraction.trim().eq_ignore_ascii_case("D") {
+            return None;
+        }
         let chart_code = self.chart_code.trim().to_ascii_uppercase();
         if !matches!(
             chart_code.as_str(),
@@ -925,7 +932,7 @@ impl RecordScratch {
             return None;
         }
         let pdf_name = self.pdf_name.trim().to_ascii_uppercase();
-        if pdf_name.is_empty() {
+        if pdf_name.is_empty() || pdf_name == "DELETED_JOB.PDF" {
             return None;
         }
         let chart_name = self.chart_name.trim().to_owned();
@@ -1103,6 +1110,57 @@ mod tests {
         assert_eq!(published.authority, "faa_dtpp");
         assert!(out_dir.join("dtpp_plates.bin.sha256").is_file());
         assert!(manifest_path.is_file());
+
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn skips_deleted_dtpp_records() {
+        let dir = std::env::temp_dir().join(format!(
+            "flightbag_dtpp_deleted_test_{}",
+            std::process::id()
+        ));
+        drop(fs::remove_dir_all(&dir));
+        fs::create_dir_all(&dir).unwrap();
+
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<digital_tpp cycle="2613" from_edate="0901Z  12/24/26" to_edate="0901Z  01/21/27">
+  <state_code ID="NJ" state_fullname="NEW JERSEY">
+    <city_name ID="READINGTON" volume="NE-2">
+      <airport_name ID="SOLBERG-HUNTERDON" apt_ident="N51" icao_ident="">
+        <record><chart_code>IAP</chart_code><chart_name>VOR RWY 04</chart_name><useraction>D</useraction><pdf_name>DELETED_JOB.PDF</pdf_name><faanfd18/></record>
+        <record><chart_code>IAP</chart_code><chart_name>OLD APPROACH</chart_name><useraction>D</useraction><pdf_name>00285OLD.PDF</pdf_name><faanfd18/></record>
+        <record><chart_code>IAP</chart_code><chart_name>STALE PLACEHOLDER</chart_name><pdf_name>DELETED_JOB.PDF</pdf_name><faanfd18/></record>
+        <record><chart_code>IAP</chart_code><chart_name>RNAV (GPS) RWY 04</chart_name><useraction/><pdf_name>06378R4.PDF</pdf_name><faanfd18/></record>
+      </airport_name>
+    </city_name>
+  </state_code>
+</digital_tpp>
+"#;
+        let mut pdfs = BTreeMap::new();
+        pdfs.insert("06378R4.PDF".to_owned(), b"%PDF-1.4\nN51 R4\n".to_vec());
+        let transport = MockDtppTransport {
+            xml: xml.as_bytes().to_vec(),
+            pdfs,
+        };
+
+        let cycle = resolve_cycle(
+            CycleSpec::EffectiveDate(crate::cycles::parse_iso_date("2026-12-24").unwrap()),
+            datetime!(2026-12-24 12:00 UTC),
+        )
+        .unwrap();
+
+        let cache = dir.join("cache");
+        let fp = fetch_dtpp_metafile(&transport, &cycle, &cache).unwrap();
+        let raw_records = parse_dtpp_metafile(&fp.path, "2613", &["N51"]).unwrap();
+        assert_eq!(raw_records.len(), 1);
+        assert_eq!(raw_records[0].pdf_name, "06378R4.PDF");
+
+        let selected = select_curated_plates(raw_records);
+        let compiled = compile_dtpp_records(&cycle, selected, &cache, 1, Some(&transport)).unwrap();
+        assert_eq!(compiled.counts.airports, 1);
+        assert_eq!(compiled.counts.plate_records, 1);
+        assert_eq!(compiled.counts.unique_pdfs, 1);
 
         drop(fs::remove_dir_all(&dir));
     }

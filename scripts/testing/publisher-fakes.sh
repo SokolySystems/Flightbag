@@ -20,6 +20,14 @@ action="$2"
 shift 2
 case "$action" in
     list)
+        if [ -n "${FAKE_GH_LIST_FAILS:-}" ] && [ -f "$FAKE_GH_LIST_FAILS" ]; then
+            rem="$(cat "$FAKE_GH_LIST_FAILS")"
+            if [ "$rem" -gt 0 ] 2>/dev/null; then
+                printf '%s\n' "$((rem - 1))" >"$FAKE_GH_LIST_FAILS"
+                echo "fake gh: simulated 504 Gateway Timeout" >&2
+                exit 1
+            fi
+        fi
         [ -d "$FAKE_GH_ROOT" ] && ls "$FAKE_GH_ROOT"
         exit 0
         ;;

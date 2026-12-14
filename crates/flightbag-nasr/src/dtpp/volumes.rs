@@ -431,7 +431,7 @@ impl Scratch {
         };
         let pdf_name = self.pdf_name.trim().to_ascii_uppercase();
         let chart_name = self.chart_name.trim().to_owned();
-        if pdf_name.is_empty() || chart_name.is_empty() {
+        if pdf_name.is_empty() || pdf_name == "DELETED_JOB.PDF" || chart_name.is_empty() {
             return None;
         }
         Some(ParsedDtppRecord {

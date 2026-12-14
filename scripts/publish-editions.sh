@@ -97,9 +97,7 @@ sha256_of() {
   fi
 }
 
-release_assets() {
-  "$GH" release view "$1" --json assets --jq '.assets[].name' 2>/dev/null || true
-}
+release_assets() { "$GH" release view "$1" --json assets --jq '.assets[].name' 2>/dev/null || true; }
 
 has_line() { grep -qxF -- "$2" <<<"$1"; }
 
@@ -242,10 +240,11 @@ backfill_cid_record() {
 # derives the rolling manifest and the index from them, so the result reflects what is
 # actually published rather than what this run happened to build.
 collect_published_manifests() {
-  local plan="$1" tag date assets product dir floor manifest record artifact chart_set in_force
+  local plan="$1" tags tag date assets product dir floor manifest record artifact chart_set in_force
   mkdir -p "$WORK/cycles"
   find "$WORK/cycles" -mindepth 1 -delete
   floor="$(jq -r '[.[] | objects | .current.effective_date] | min' <<<"$plan")"
+  tags="$(gh_release_list | sort)"
   while IFS= read -r tag; do
     [[ "$tag" =~ ^airac-[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || continue
     date="${tag#airac-}"
@@ -298,7 +297,7 @@ collect_published_manifests() {
     if has_line "$assets" "$IPFS_PIN_RECORD"; then
       "$GH" release download "$tag" -p "$IPFS_PIN_RECORD" -D "$dir" --clobber >/dev/null
     fi
-  done < <("$GH" release list --limit 200 --json tagName --jq '.[].tagName' | sort)
+  done <<<"$tags"
 }
 
 publish_rolling_manifest() {
