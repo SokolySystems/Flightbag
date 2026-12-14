@@ -36,7 +36,7 @@ time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 ureq = "3"
-world-core = { git = "https://github.com/SokolySystems/world", rev = "039a4f03c805a839ce5acd1df244b516bef13ea6" }
+world-core = { git = "https://github.com/SokolySystems/world", rev = "0d59ae3e40f376cc54df8366f82800149d637a41" }
 # Reading is all zip does here, so only the flate2 inflater: "deflate" would add the zopfli encoder.
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 

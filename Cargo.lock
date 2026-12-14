@@ -1054,7 +1054,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 [[package]]
 name = "world-core"
 version = "0.1.0"
-source = "git+https://github.com/SokolySystems/world?rev=039a4f03c805a839ce5acd1df244b516bef13ea6#039a4f03c805a839ce5acd1df244b516bef13ea6"
+source = "git+https://github.com/SokolySystems/world?rev=0d59ae3e40f376cc54df8366f82800149d637a41#0d59ae3e40f376cc54df8366f82800149d637a41"
 dependencies = [
  "libm",
 ]
