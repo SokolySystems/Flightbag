@@ -7,6 +7,7 @@ mod chartset;
 mod dtpp_volumes;
 mod index;
 mod ipfs;
+mod surface;
 mod terrain;
 
 use std::fs;
@@ -56,12 +57,15 @@ Usage:
   flightbag probe-waypoints [--cycle <current|upcoming|YYYY-MM-DD>]
   flightbag probe-cifp [--cycle <current|upcoming|YYYY-MM-DD>]
   flightbag probe-dtpp [--cycle <current|upcoming|YYYY-MM-DD>]
+  flightbag probe-airport-surface [--cycle <current|upcoming|YYYY-MM-DD>]
   flightbag probe-charts [--cycle <current|upcoming|YYYY-MM-DD>] [--series <all|vfr-all|vfr-sectional|vfr-terminal|ifr-low|ifr-high>]
   flightbag build-nasr --out-dir <DIR> [--cycle <current|upcoming|YYYY-MM-DD>] [--cache-dir <DIR>] [--zip-path <FILE>] [--bbox <min_lon,min_lat,max_lon,max_lat>] [--skip-qa-floors]
   flightbag build-waypoints --out-dir <DIR> [--cycle <current|upcoming|YYYY-MM-DD>] [--cache-dir <DIR>] [--zip-path <FILE>] [--skip-qa-floors]
   flightbag build-cifp --out-dir <DIR> [--cycle <current|upcoming|YYYY-MM-DD>] [--cache-dir <DIR>] [--zip-path <FILE>] [--bbox <min_lon,min_lat,max_lon,max_lat>] [--skip-qa-floors]
   flightbag build-dtpp-volumes --cycle <YYYY-MM-DD> --metafile <XML> --out-dir <DIR> [--zip <FILE>]... [--cache-dir <DIR>] [--max-pack-bytes <N>] [--max-fetches <N>] [--nasr-zip <FILE>] [--skip-qa-floors]
   flightbag build-dtpp --out-dir <DIR> [--cycle <current|upcoming|YYYY-MM-DD>] [--cache-dir <DIR>] [--metafile-path <FILE>] [--airports <CSV>] [--threads <N>] [--skip-qa-floors]
+  flightbag build-airport-surface --out-dir <DIR> [--cycle <current|upcoming|YYYY-MM-DD>] [--cache-dir <DIR>] [--overture-release <TAG>] [--airports <CSV>] [--refresh-faa] [--refresh-overture] [--skip-verify]
+  flightbag check-airport-surface --dist-dir <DIR>
   flightbag build-charts --out-dir <DIR> [--series <vfr-all|vfr-sectional|vfr-terminal|ifr-low|ifr-high|all>] [--cycle <current|upcoming|YYYY-MM-DD>] [--cache-dir <DIR>] [--bbox <min_lon,min_lat,max_lon,max_lat>] [--max-zoom <Z>] [--threads <N>]
   flightbag chart-set --catalogue <FILE> --cycle <YYYY-MM-DD> --authority <SLUG> --file-prefix <PREFIX> --upstream-url <URL> --upstream-sha256 <HEX> --out-dir <CYCLE_DIR>
   flightbag manifest --cycles-dir <DIR> --url-template <TEMPLATE> --out <FILE> [--ipfs-gateway <URL>] [--ipfs-only <FILE>]... [--ipns-names <FILE>] [--terrain-dir <DIR>]
@@ -83,6 +87,9 @@ enum Command {
     ChartSet(chartset::ChartSetArgs),
     BuildAirports(airports::BuildAirportsArgs),
     BuildDtppVolumes(dtpp_volumes::DtppVolumesArgs),
+    ProbeSurface(surface::ProbeSurfaceArgs),
+    BuildSurface(surface::BuildSurfaceArgs),
+    CheckSurface(surface::CheckSurfaceArgs),
     Index(index::IndexArgs),
     IpfsCid(ipfs::IpfsCidArgs),
     IpfsDir(ipfs::IpfsDirArgs),
@@ -192,6 +199,10 @@ enum CliError {
     Ipfs(String),
     #[error(transparent)]
     Terrain(#[from] flightbag_tiles::terrain::TerrainError),
+    #[error(transparent)]
+    Surface(#[from] flightbag_nasr::surface::SurfaceError),
+    #[error(transparent)]
+    SurfaceVerify(#[from] flightbag_tiles::SurfaceVerifyError),
 }
 
 fn main() -> ExitCode {
@@ -226,6 +237,9 @@ fn run() -> Result<(), CliError> {
         Command::TerrainPlan(args) => terrain::run_terrain_plan(&args),
         Command::TerrainBuild(args) => terrain::run_terrain_build(&args),
         Command::TerrainSeams(args) => terrain::run_terrain_seams(&args),
+        Command::ProbeSurface(args) => surface::run_probe_surface(&args),
+        Command::BuildSurface(args) => surface::run_build_surface(&args),
+        Command::CheckSurface(args) => surface::run_check_surface(&args),
         Command::ProbeNasr { cycle } => run_probe_nasr(&cycle),
         Command::ProbeWaypoints { cycle } => run_probe_waypoints(&cycle),
         Command::ProbeCifp { cycle } => run_probe_cifp(&cycle),
@@ -1001,6 +1015,7 @@ fn parse_args(args: &[String]) -> Result<Command, CliError> {
         "probe-waypoints" => parse_probe_waypoints(args),
         "probe-cifp" => parse_probe_cifp(args),
         "probe-dtpp" => parse_probe_dtpp(args),
+        "probe-airport-surface" | "probe-airport_surface" => surface::parse_probe_surface(args),
         "probe-charts" => parse_probe_charts(args),
         "build-airports" => airports::parse_build_airports(args),
         "build-nasr" => parse_build_nasr(args),
@@ -1008,6 +1023,8 @@ fn parse_args(args: &[String]) -> Result<Command, CliError> {
         "build-cifp" => parse_build_cifp(args),
         "build-dtpp" => parse_build_dtpp(args),
         "build-dtpp-volumes" => dtpp_volumes::parse_build_dtpp_volumes(args),
+        "build-airport-surface" | "build-airport_surface" => surface::parse_build_surface(args),
+        "check-airport-surface" => surface::parse_check_surface(args),
         "build-charts" => parse_build_charts(args),
         "manifest" => parse_manifest_cmd(args),
         "sync" => parse_sync_cmd(args),

@@ -39,6 +39,8 @@ ureq = "3"
 world-core = { git = "https://github.com/SokolySystems/world", rev = "b7f18d2f09064624efe98d81517c636bdab50427" }
 # Reading is all zip does here, so only the flate2 inflater: "deflate" would add the zopfli encoder.
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+bytes = "1"
+parquet = { version = "54", default-features = false, features = ["zstd", "snap"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

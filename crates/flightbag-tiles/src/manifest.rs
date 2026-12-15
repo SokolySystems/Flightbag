@@ -541,6 +541,11 @@ pub fn build_rolling_manifest(
             &cycle_dir,
             url_template,
         )?);
+        if let Some(surf_entry) =
+            crate::surface::read_rolling_surface_entry(&cycle_dir, url_template)?
+        {
+            entries.push(surf_entry);
+        }
 
         let files_iter = fs::read_dir(&cycle_dir).map_err(|source| ArchiveError::Io {
             path: cycle_dir.clone(),

@@ -93,6 +93,30 @@ pub fn write_pmtiles_archive(
     )
 }
 
+/// Writes arbitrary MVT vector `tiles` into a Hilbert-ordered, gzip-compressed `PMTiles` v3 archive
+/// with explicit `zoom_range` `(min_zoom, max_zoom, center_zoom)` and TileJSON `metadata_json`.
+///
+/// # Errors
+///
+/// Returns [`ArchiveError`] if `path` or its `.sha256` companion cannot be written or finalized.
+pub fn write_vector_pmtiles_archive(
+    tiles: &BTreeMap<(u8, u32, u32), Vec<u8>>,
+    bounds: (f64, f64, f64, f64),
+    zoom_range: (u8, u8, u8),
+    metadata_json: &str,
+    path: &Path,
+) -> Result<(u64, String), ArchiveError> {
+    write_pmtiles_internal(
+        tiles,
+        TileType::Mvt,
+        Compression::Gzip,
+        zoom_range,
+        bounds,
+        metadata_json,
+        path,
+    )
+}
+
 /// Writes PNG/JPEG raster chart `tiles` into a Hilbert-ordered `PMTiles` v3 archive at `path`
 /// together with a `<filename>.sha256` sidecar, returning `(size_bytes, sha256_hex)`.
 ///

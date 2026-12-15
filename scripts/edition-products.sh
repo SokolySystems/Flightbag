@@ -5,7 +5,7 @@
 # product means adding its row to each function and, for a product the publisher builds, its
 # `flightbag probe-<name>` and `flightbag build-<name>` subcommands.
 
-PRODUCTS="nasr waypoints cifp dtpp vfr_sectional vfr_terminal ifr_low ifr_high"
+PRODUCTS="nasr waypoints cifp dtpp airport_surface vfr_sectional vfr_terminal ifr_low ifr_high"
 
 product_artifact() {
   case "$1" in
@@ -13,6 +13,7 @@ product_artifact() {
     waypoints) echo "nasr_waypoints.bin" ;;
     cifp) echo "cifp_procedures.bin" ;;
     dtpp) echo "dtpp_plates.bin" ;;
+    airport_surface) echo "airport_surface.pmtiles" ;;
     vfr_sectional | vfr_terminal | ifr_low | ifr_high) echo "$1.pmtiles" ;;
     *) return 1 ;;
   esac
@@ -24,6 +25,7 @@ product_manifest() {
     waypoints) echo "waypoints_faa_nasr_waypoints.json" ;;
     cifp) echo "cifp_faa_cifp.json" ;;
     dtpp) echo "dtpp_faa_dtpp.json" ;;
+    airport_surface) echo "airport_surface_faa_airport_surface.json" ;;
     vfr_sectional | vfr_terminal | ifr_low | ifr_high) echo "chart_faa_$1.json" ;;
     *) return 1 ;;
   esac
@@ -32,7 +34,7 @@ product_manifest() {
 product_authority() {
   case "$1" in
     waypoints) echo "faa_nasr_waypoints" ;;
-    nasr | cifp | dtpp | vfr_sectional | vfr_terminal | ifr_low | ifr_high) echo "faa_$1" ;;
+    nasr | cifp | dtpp | airport_surface | vfr_sectional | vfr_terminal | ifr_low | ifr_high) echo "faa_$1" ;;
     *) return 1 ;;
   esac
 }
@@ -44,7 +46,7 @@ product_authority() {
 #            `.sha256` and the `.cid.json` companion, and the bytes are fetched by CID.
 product_storage() {
   case "$1" in
-    nasr | waypoints | cifp | dtpp) echo "release" ;;
+    nasr | waypoints | cifp | dtpp | airport_surface) echo "release" ;;
     vfr_sectional | vfr_terminal | ifr_low | ifr_high) echo "ipfs" ;;
     *) return 1 ;;
   esac
@@ -59,7 +61,7 @@ product_storage() {
 #                 the cycle's Release.
 product_build() {
   case "$1" in
-    nasr | waypoints | cifp | dtpp) echo "auto" ;;
+    nasr | waypoints | cifp | dtpp | airport_surface) echo "auto" ;;
     vfr_terminal | ifr_low | ifr_high) echo "tile-service" ;;
     vfr_sectional) echo "manual" ;;
     *) return 1 ;;
@@ -89,7 +91,7 @@ product_tile_item() {
 # Key of the cycle grid in `flightbag plan` that the product follows.
 product_cycle_grid() {
   case "$1" in
-    nasr | waypoints | cifp | dtpp) echo "faa_nasr_28_day" ;;
+    nasr | waypoints | cifp | dtpp | airport_surface) echo "faa_nasr_28_day" ;;
     vfr_sectional | vfr_terminal | ifr_low | ifr_high) echo "faa_charts_56_day" ;;
     *) return 1 ;;
   esac
