@@ -51,7 +51,7 @@ SEQUENCE="${IPNS_SEQUENCE:-$(date +%s)}"
 EXPORT="${IPNS_EXPORT_DIR:-}"
 # The d-TPP volume packs are published behind the d-TPP product's name, and the detailed terrain
 # regions behind the world terrain pack's, so one name follows each product as a whole.
-DEFAULT_FOLD='{"faa_dtpp_volume": "faa_dtpp", "world_terrain_dem_region": "world_terrain_dem"}'
+DEFAULT_FOLD='{"faa_airport_surface": "faa_nasr", "faa_dtpp_volume": "faa_dtpp", "world_terrain_dem_region": "world_terrain_dem"}'
 FOLD="${IPNS_FOLD:-$DEFAULT_FOLD}"
 PIN_PREFIX="flightbag-ipns/"
 [ "$#" -gt 0 ] || { echo "usage: ipns-publish.sh <manifest>..." >&2; exit 2; }

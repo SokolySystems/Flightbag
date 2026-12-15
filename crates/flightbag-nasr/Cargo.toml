@@ -23,6 +23,8 @@ tracing.workspace = true
 ureq.workspace = true
 world-core.workspace = true
 zip.workspace = true
+bytes.workspace = true
+parquet.workspace = true
 
 [dev-dependencies]
 flightbag-airports = { path = "../flightbag-airports" }

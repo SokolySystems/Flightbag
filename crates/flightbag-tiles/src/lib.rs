@@ -8,6 +8,7 @@ pub mod manifest;
 pub mod mvt;
 pub mod overview;
 pub mod pyramid;
+pub mod surface;
 pub mod terrain;
 pub mod unixfs;
 pub mod window;
@@ -32,6 +33,12 @@ pub use manifest::{
     write_rolling_manifest,
 };
 pub use pyramid::{MAX_ZOOM, MIN_ZOOM};
+pub use surface::{
+    AIRPORT_SURFACE_BOUNDS, AIRPORT_SURFACE_MAX_ZOOM, AIRPORT_SURFACE_MIN_ZOOM,
+    AirportSurfaceArchiveStats, PublishedAirportSurfaceManifest, SurfaceVerificationSummary,
+    SurfaceVerifyError, build_airport_surface_pmtiles, verify_airport_surface_pmtiles,
+    write_airport_surface_manifest,
+};
 pub use window::{
     AuthorityEditions, CurrentAlias, CycleIndex, EditionWindow, IndexedEdition, build_cycle_index,
     is_iso_utc_instant, select_edition_window,

@@ -138,6 +138,7 @@ case "$sub" in
             waypoints) artifact=nasr_waypoints.bin manifest=waypoints_faa_nasr_waypoints.json ;;
             cifp) artifact=cifp_procedures.bin manifest=cifp_faa_cifp.json ;;
             dtpp) artifact=dtpp_plates.bin manifest=dtpp_faa_dtpp.json ;;
+            airport_surface) artifact=airport_surface.pmtiles manifest=airport_surface_faa_airport_surface.json ;;
         esac
         mkdir -p "$out"
         printf '%s %s %s\n' "$product" "$date" "$(cat "$posting")" >"$out/$artifact"
@@ -187,6 +188,13 @@ case "$sub" in
                     upstream_sha256_hex: $u, dtpp_binary: ($r | {file, size_bytes, sha256_hex, bounds}),
                     counts: {airports: 0, plate_records: 0, unique_pdfs: 0}}' >"$out/$manifest"
                 ;;
+            airport_surface)
+                jq -n --argjson b "$base" --argjson r "$record" --arg u "$upstream_sha" '$b + {
+                    edition_id: "test-airport-surface", authority: "faa_airport_surface", upstream_url: "https://upstream.invalid",
+                    upstream_sha256_hex: $u, overture_release: "2026-11-18.0", overture_sha256_hex: $u, faa_ais_sha256_hex: $u,
+                    airport_surface_pmtiles: ($r + {tile_count: 1, min_zoom: 11, max_zoom: 15}),
+                    counts: {airports: 0, pavement: 0, markings_line: 0, special: 0, stands: 0, labels: 0}}' >"$out/$manifest"
+                ;;
         esac
         ;;
 esac
@@ -220,7 +228,7 @@ post() { mkdir -p "$FAKE_UPSTREAM" && printf '%s' "$2" >"$FAKE_UPSTREAM/$1"; }
 reset_world() {
     rm -rf "$FAKE_GH_ROOT" "$FAKE_UPSTREAM" "$site" "$scratch/live"
     mkdir -p "$FAKE_GH_ROOT" "$FAKE_UPSTREAM"
-    for edition in nasr-2026-10-29 waypoints-2026-10-29 cifp-2026-10-29 dtpp-2026-10-29 nasr-2026-11-26 waypoints-2026-11-26 cifp-2026-11-26 dtpp-2026-11-26; do
+    for edition in nasr-2026-10-29 waypoints-2026-10-29 cifp-2026-10-29 dtpp-2026-10-29 airport_surface-2026-10-29 nasr-2026-11-26 waypoints-2026-11-26 cifp-2026-11-26 dtpp-2026-11-26 airport_surface-2026-11-26; do
         post "$edition" "first posting"
     done
 }

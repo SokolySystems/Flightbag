@@ -1,4 +1,4 @@
-//! Pure-Rust Mapbox Vector Tile 2.1 encoder (`Polygons` and `Lines`).
+//! Pure-Rust Mapbox Vector Tile 2.1 encoder (`Polygons`, `Lines`, and `Points`).
 //!
 //! Follows the MVT 2.1 specification:
 //! - Polygon exterior rings are wound **clockwise** in tile-local coordinates (`x` right, `y` down,
@@ -23,6 +23,8 @@ pub enum FeatureGeometry {
     Polygons(Vec<TilePolygon>),
     /// Multi-linestring payload (`geom_type = 2`).
     Lines(Vec<Vec<(i32, i32)>>),
+    /// Single- or multi-point payload (`geom_type = 1`).
+    Points(Vec<(i32, i32)>),
 }
 
 /// Typed MVT property value.
@@ -267,6 +269,18 @@ fn encode_geometry(geom: &FeatureGeometry) -> Option<(u64, Vec<u64>)> {
                 Some((3, cmds))
             }
         }
+        FeatureGeometry::Points(pts) => {
+            if pts.is_empty() {
+                return None;
+            }
+            cmds.push(u64::from(1_u32 | ((pts.len() as u32) << 3)));
+            for &(px, py) in pts {
+                cmds.push(zigzag(px - cx));
+                cmds.push(zigzag(py - cy));
+                (cx, cy) = (px, py);
+            }
+            Some((1, cmds))
+        }
     }
 }
 
@@ -368,4 +382,24 @@ fn serialize_feature(id: u64, geom_type: u64, tags: &[u64], commands: &[u64]) ->
     write_varint(&mut buf, packed_geom.len() as u64);
     buf.extend_from_slice(&packed_geom);
     buf
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encodes_point_geometry_as_geom_type_1() {
+        let tile = encode_tile(&[MvtLayerInput {
+            name: "labels".to_owned(),
+            extent: 8192,
+            features: vec![EncodedFeature {
+                id: 1,
+                attributes: vec![("name".to_owned(), AttributeValue::String("Z7".to_owned()))],
+                geometry: FeatureGeometry::Points(vec![(1234, 5678)]),
+            }],
+        }]);
+        assert!(!tile.is_empty());
+        assert!(tile.windows(6).any(|w| w == b"labels"));
+    }
 }

@@ -70,7 +70,7 @@ echo '{}' >"$FAKE_GH_ROOT/airac-2026-10-29/manifest.json"
 run_publisher "2026-11-24T04:00:00Z" || { cat "$scratch/run.log" >&2; fail "first run exited non-zero"; }
 expect_output 'deploy=true' "first run"
 expect_output 'required_failed=false' "first run"
-expect_log '^build ' 8 "first run must build all four products of both editions"
+expect_log '^build ' 10 "first run must build all five products of both editions"
 [ -e "$FAKE_GH_ROOT/airac-2026-11-26/.prerelease" ] || fail "pre-staged Release must be a prerelease"
 [ ! -e "$FAKE_GH_ROOT/airac-2026-10-29/.prerelease" ] || fail "effective Release must not be a prerelease"
 expect_json "$site/cycles.json" '.current.effective_date == "2026-10-29"' "current must be the effective edition"
@@ -109,7 +109,7 @@ expect_log '^build ' 0 "a recorded re-post must not rebuild again"
 # FORCE_REBUILD rebuilds every edition and replaces none whose upstream input is unchanged.
 assets_before="$(cd "$FAKE_GH_ROOT" && for f in airac-*/*.{pmtiles,bin}; do printf '%s %s\n' "$f" "$(sha256_of "$f")"; done)"
 run_publisher "2026-11-24T09:45:00Z" FORCE_REBUILD=true || fail "forced run exited non-zero"
-expect_log '^build ' 8 "FORCE_REBUILD must still build every edition"
+expect_log '^build ' 10 "FORCE_REBUILD must still build every edition"
 expect_log '^upload .*\.pmtiles$' 0 "FORCE_REBUILD must not replace an edition from unchanged input"
 expect_log '^upload .*\.bin$' 0 "FORCE_REBUILD must not replace an edition from unchanged input"
 [ "$(cd "$FAKE_GH_ROOT" && for f in airac-*/*.{pmtiles,bin}; do printf '%s %s\n' "$f" "$(sha256_of "$f")"; done)" = "$assets_before" ] \
@@ -155,7 +155,7 @@ reset_world
 run_publisher "2026-11-24T04:00:00Z" FAKE_WAYPOINTS_FORMAT= || fail "pre-format run exited non-zero"
 deploy_if_staged
 expect_json "$FAKE_GH_ROOT/airac-2026-11-26/waypoints.upstream.json" 'has("artifact_format") | not' "a probe without a format must record none"
-markers_before="$(cat "$FAKE_GH_ROOT"/airac-*/{nasr,cifp,dtpp}.upstream.json)"
+markers_before="$(cat "$FAKE_GH_ROOT"/airac-*/{nasr,cifp,dtpp,airport_surface}.upstream.json)"
 run_publisher "2026-11-24T05:00:00Z" || fail "format-upgrade run exited non-zero"
 expect_log '^build ' 2 "a new waypoints format must rebuild exactly the two listed waypoints editions"
 expect_log '^build waypoints 2026-10-29$' 1 "the effective waypoints edition must be rebuilt"
@@ -164,7 +164,7 @@ expect_log '^upload .*nasr_waypoints\.bin$' 0 "a new format must not re-encode a
 for date in 2026-10-29 2026-11-26; do
     expect_json "$FAKE_GH_ROOT/airac-$date/waypoints.upstream.json" '.artifact_format == "SIMWPT02"' "the rebuilt $date edition must record its format"
 done
-[ "$(cat "$FAKE_GH_ROOT"/airac-*/{nasr,cifp,dtpp}.upstream.json)" = "$markers_before" ] || fail "other products' markers must not change"
+[ "$(cat "$FAKE_GH_ROOT"/airac-*/{nasr,cifp,dtpp,airport_surface}.upstream.json)" = "$markers_before" ] || fail "other products' markers must not change"
 deploy_if_staged
 run_publisher "2026-11-24T06:00:00Z" || fail "post-upgrade idle run exited non-zero"
 expect_log '^build ' 0 "once recorded, the format must not rebuild again"
