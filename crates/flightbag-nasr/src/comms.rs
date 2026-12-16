@@ -1,4 +1,4 @@
-//! Pure-Rust FAA 28-day NASR communication frequency compiler (`FRQ.csv`, `AWOS.csv`, `ATC_ATIS.csv`).
+//! Pure-Rust FAA 28-day NASR communication frequency compiler (`FRQ.csv`, `AWOS.csv`, `ATC_ATIS.csv`, `APT_RMK.csv`).
 //!
 //! Reads the nested `CSV_Data/*_CSV.zip` tables from `28DaySubscription_Effective_YYYY-MM-DD.zip`
 //! into [`flightbag_core::CommIndex`] for embedding into `nasr_waypoints.bin` (`FBCOMM01`) and
@@ -94,8 +94,9 @@ pub fn compile_comms_from_csv_zip<R: Read + Seek>(
         return Ok(None);
     }
 
-    let awos_phones = load_awos_phones(inner)?;
-    let atis_phones = load_atis_phones(inner)?;
+    let awos_info = load_awos_info(inner)?;
+    let atis_info = load_atis_info(inner)?;
+    let clearance_remarks = load_clearance_remarks(inner)?;
 
     let frq_file = inner
         .by_name("FRQ.csv")
@@ -135,25 +136,36 @@ pub fn compile_comms_from_csv_zip<R: Read + Seek>(
         let fac_name = opt_field(&csv, cols[1]).to_ascii_uppercase();
         let fac_type = opt_field(&csv, cols[2]).to_ascii_uppercase();
         let artcc_id = opt_field(&csv, cols[3]).to_ascii_uppercase();
-        let hours = opt_field(&csv, cols[4]).to_owned();
+        let raw_hours = opt_field(&csv, cols[4]).to_owned();
         let serviced = opt_field(&csv, cols[5]).to_ascii_uppercase();
         let lat_opt = opt_field(&csv, cols[6]).parse::<f64>().ok();
         let lon_opt = opt_field(&csv, cols[7]).parse::<f64>().ok();
         let comm_call = opt_field(&csv, cols[8]);
         let apch_call = opt_field(&csv, cols[9]);
-        let sector = clean_ascii(opt_field(&csv, cols[11]));
+        let raw_sector = clean_ascii(opt_field(&csv, cols[11]));
         let freq_use = opt_field(&csv, cols[12]);
         let raw_remark = clean_ascii(opt_field(&csv, cols[13]));
 
         let role = classify_freq_role(&fac_type, freq_use);
-        let callsign = pick_callsign(role, comm_call, apch_call, &fac_name, freq_use);
+        let callsign = pick_callsign(
+            role,
+            comm_call,
+            apch_call,
+            &fac_name,
+            freq_use,
+            &serviced,
+            &fac,
+            &awos_info,
+        );
+        let sector = pick_sector(&raw_sector, freq_use, role, &serviced, &fac, &atis_info);
+        let hours = pick_hours(role, &raw_hours, &serviced, &fac, &atis_info);
         let remark = enrich_remark(
             role,
             &raw_remark,
             &serviced,
             &fac,
-            &awos_phones,
-            &atis_phones,
+            &awos_info,
+            &atis_info,
         );
 
         let rec = CommFrequencyRecord {
@@ -203,6 +215,12 @@ pub fn compile_comms_from_csv_zip<R: Read + Seek>(
         }
     }
 
+    for (arpt_id, info) in &clearance_remarks {
+        if let Some(recs) = by_airport.get_mut(arpt_id) {
+            attach_clearance_remark(recs, info);
+        }
+    }
+
     for recs in by_airport.values_mut() {
         sort_freq_records(recs);
     }
@@ -217,9 +235,23 @@ pub fn compile_comms_from_csv_zip<R: Read + Seek>(
     }))
 }
 
-fn load_awos_phones<R: Read + Seek>(
+#[derive(Clone, Debug, Default)]
+struct AtisInfo {
+    description: String,
+    hours: String,
+    phone: String,
+}
+
+#[derive(Clone, Debug)]
+struct ClearancePhoneInfo {
+    phone: String,
+    agency_title: String,
+    condition: String,
+}
+
+fn load_awos_info<R: Read + Seek>(
     inner: &mut zip::ZipArchive<R>,
-) -> Result<BTreeMap<String, String>, WaypointsCompileError> {
+) -> Result<BTreeMap<String, (String, String)>, WaypointsCompileError> {
     let mut out = BTreeMap::new();
     let Ok(entry) = inner.by_name("AWOS.csv") else {
         return Ok(out);
@@ -234,23 +266,18 @@ fn load_awos_phones<R: Read + Seek>(
     while csv.next_row(&mut reader)? {
         let id = csv.col(c_id).trim().to_ascii_uppercase();
         let phone = clean_ascii(opt_field(&csv, c_phone));
-        if id.is_empty() || phone.is_empty() {
+        let kind = clean_ascii(opt_field(&csv, c_type)).to_ascii_uppercase();
+        if id.is_empty() || (phone.is_empty() && kind.is_empty()) {
             continue;
         }
-        let kind = clean_ascii(opt_field(&csv, c_type));
-        let label = if kind.is_empty() {
-            format!("Tel: {phone}")
-        } else {
-            format!("{kind} · Tel: {phone}")
-        };
-        out.entry(id).or_insert(label);
+        out.entry(id).or_insert((kind, phone));
     }
     Ok(out)
 }
 
-fn load_atis_phones<R: Read + Seek>(
+fn load_atis_info<R: Read + Seek>(
     inner: &mut zip::ZipArchive<R>,
-) -> Result<BTreeMap<String, (String, String)>, WaypointsCompileError> {
+) -> Result<BTreeMap<String, AtisInfo>, WaypointsCompileError> {
     let mut out = BTreeMap::new();
     let Ok(entry) = inner.by_name("ATC_ATIS.csv") else {
         return Ok(out);
@@ -260,18 +287,212 @@ fn load_atis_phones<R: Read + Seek>(
     let Some(c_id) = csv.opt_col("FACILITY_ID") else {
         return Ok(out);
     };
+    let c_desc = csv.opt_col("DESCRIPTION");
     let c_hrs = csv.opt_col("ATIS_HRS");
     let c_phone = csv.opt_col("ATIS_PHONE_NO");
     while csv.next_row(&mut reader)? {
         let id = csv.col(c_id).trim().to_ascii_uppercase();
-        let hrs = clean_ascii(opt_field(&csv, c_hrs));
+        let description = clean_ascii(opt_field(&csv, c_desc)).to_ascii_uppercase();
+        let hours = clean_ascii(opt_field(&csv, c_hrs));
         let phone = clean_ascii(opt_field(&csv, c_phone));
-        if id.is_empty() || (hrs.is_empty() && phone.is_empty()) {
+        if id.is_empty() || (description.is_empty() && hours.is_empty() && phone.is_empty()) {
             continue;
         }
-        out.entry(id).or_insert((hrs, phone));
+        let info = out.entry(id).or_insert_with(AtisInfo::default);
+        if info.description.is_empty() && !description.is_empty() {
+            info.description = description;
+        }
+        if info.hours.is_empty() && !hours.is_empty() {
+            info.hours = hours;
+        }
+        if info.phone.is_empty() && !phone.is_empty() {
+            info.phone = phone;
+        }
     }
     Ok(out)
+}
+
+fn load_clearance_remarks<R: Read + Seek>(
+    inner: &mut zip::ZipArchive<R>,
+) -> Result<BTreeMap<String, ClearancePhoneInfo>, WaypointsCompileError> {
+    let mut out = BTreeMap::new();
+    let Ok(entry) = inner.by_name("APT_RMK.csv") else {
+        return Ok(out);
+    };
+    let mut reader = BufReader::new(entry);
+    let mut csv = CsvStream::new(&mut reader, "APT_RMK.csv")?;
+    let Some(c_id) = csv.opt_col("ARPT_ID") else {
+        return Ok(out);
+    };
+    let Some(c_rmk) = csv.opt_col("REMARK") else {
+        return Ok(out);
+    };
+    while csv.next_row(&mut reader)? {
+        let arpt_id = csv.col(c_id).trim().to_ascii_uppercase();
+        if !is_valid_airport_lid(&arpt_id) {
+            continue;
+        }
+        let raw_rmk = clean_ascii(csv.col(c_rmk));
+        if let Some(info) = parse_clearance_remark(&raw_rmk) {
+            out.entry(arpt_id).or_insert(info);
+        }
+    }
+    Ok(out)
+}
+
+fn parse_clearance_remark(raw_rmk: &str) -> Option<ClearancePhoneInfo> {
+    let upper = raw_rmk.to_ascii_uppercase();
+    let is_cd = upper.contains("CLNC DEL")
+        || upper.contains("CLEARANCE DELIVERY")
+        || upper.contains("FOR CD ")
+        || upper.contains("FOR CD,")
+        || upper.contains("FOR CLNC")
+        || upper.contains("IFR CLNC");
+    if !is_cd {
+        return None;
+    }
+    let phone = find_first_us_phone(&upper)?;
+    let agency_title = extract_clearance_agency(&upper);
+    let condition = extract_clearance_condition(&upper);
+    Some(ClearancePhoneInfo {
+        phone,
+        agency_title,
+        condition,
+    })
+}
+
+fn find_first_us_phone(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    if len < 12 {
+        return None;
+    }
+    for i in 0..=len.saturating_sub(12) {
+        let seg = bytes.get(i..i.saturating_add(12))?;
+        let is_pattern = seg.get(0..3)?.iter().all(u8::is_ascii_digit)
+            && seg.get(3) == Some(&b'-')
+            && seg.get(4..7)?.iter().all(u8::is_ascii_digit)
+            && seg.get(7) == Some(&b'-')
+            && seg.get(8..12)?.iter().all(u8::is_ascii_digit);
+        if !is_pattern {
+            continue;
+        }
+        let prev_digit = i > 0 && bytes.get(i - 1).is_some_and(u8::is_ascii_digit);
+        let next_digit = bytes.get(i + 12).is_some_and(u8::is_ascii_digit);
+        if !prev_digit
+            && !next_digit
+            && let Some(s) = text.get(i..i + 12)
+        {
+            return Some(s.to_owned());
+        }
+    }
+    None
+}
+
+fn extract_clearance_agency(upper: &str) -> String {
+    let Some(ctc_idx) = upper.find("CTC ") else {
+        return String::new();
+    };
+    let after_ctc = upper.get(ctc_idx + 4..).unwrap_or("");
+    let raw_agency = if let Some(at_idx) = after_ctc.find(" AT ") {
+        after_ctc.get(..at_idx).unwrap_or("")
+    } else if let Some(on_idx) = after_ctc.find(" ON ") {
+        after_ctc.get(..on_idx).unwrap_or("")
+    } else {
+        ""
+    };
+    let trimmed = raw_agency.trim().trim_end_matches(',').trim();
+    if trimmed.is_empty() || trimmed.len() > 48 {
+        return String::new();
+    }
+    format_title_agency(trimmed)
+}
+
+fn extract_clearance_condition(upper: &str) -> String {
+    if upper.contains("WHEN ATCT IS CLSD")
+        || upper.contains("WHEN ATCT CLSD")
+        || upper.contains("WHEN TWR IS CLSD")
+        || upper.contains("WHEN TWR CLSD")
+    {
+        "when ATCT closed".to_owned()
+    } else if upper.contains("IF UNA VIA GCO") {
+        "if una via GCO".to_owned()
+    } else if upper.contains("IF UNA VIA FREQ") {
+        "if una via freq".to_owned()
+    } else {
+        String::new()
+    }
+}
+
+fn format_title_agency(upper: &str) -> String {
+    upper
+        .split_whitespace()
+        .map(|tok| match tok {
+            "APCH" | "APP" => "Approach".to_owned(),
+            "DEP" => "Departure".to_owned(),
+            "ARTCC" | "CTR" | "CNTR" => "Center".to_owned(),
+            "TRACON" => "TRACON".to_owned(),
+            "FSS" => "FSS".to_owned(),
+            "RAPCON" => "RAPCON".to_owned(),
+            "CERAP" => "CERAP".to_owned(),
+            "ATCT" => "Tower".to_owned(),
+            other => title_word(other),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn title_word(upper: &str) -> String {
+    let mut chars = upper.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    let mut out = String::with_capacity(upper.len());
+    out.push(first);
+    for ch in chars {
+        out.push(ch.to_ascii_lowercase());
+    }
+    out
+}
+
+fn attach_clearance_remark(recs: &mut Vec<CommFrequencyRecord>, info: &ClearancePhoneInfo) {
+    let mut extra_parts = vec![format!("Tel: {}", info.phone)];
+    if !info.agency_title.is_empty() && !info.condition.is_empty() {
+        extra_parts.push(format!("{} ({})", info.agency_title, info.condition));
+    } else if !info.agency_title.is_empty() {
+        extra_parts.push(info.agency_title.clone());
+    } else if !info.condition.is_empty() {
+        extra_parts.push(info.condition.clone());
+    }
+    let note = extra_parts.join(" · ");
+
+    if let Some(existing) = recs
+        .iter_mut()
+        .find(|r| r.role == CommFrequencyRole::Clearance)
+    {
+        if !existing.remark.contains(&info.phone) {
+            existing.remark = if existing.remark.is_empty() {
+                note
+            } else {
+                format!("{} · {note}", existing.remark)
+            };
+        }
+        return;
+    }
+
+    let remark = if info.condition.is_empty() {
+        format!("Tel: {}", info.phone)
+    } else {
+        format!("Tel: {} · {}", info.phone, info.condition)
+    };
+    recs.push(CommFrequencyRecord {
+        role: CommFrequencyRole::Clearance,
+        freq_khz: 0,
+        callsign: info.agency_title.clone(),
+        sector: "Phone".to_owned(),
+        hours: String::new(),
+        remark,
+    });
 }
 
 fn opt_field(csv: &CsvStream, col: Option<usize>) -> &str {
@@ -352,13 +573,24 @@ fn classify_freq_role(fac_type: &str, freq_use: &str) -> CommFrequencyRole {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn pick_callsign(
     role: CommFrequencyRole,
     comm_call: &str,
     apch_call: &str,
     fac_name: &str,
     freq_use: &str,
+    serviced: &str,
+    fac: &str,
+    awos_info: &BTreeMap<String, (String, String)>,
 ) -> String {
+    let key = if !serviced.is_empty() { serviced } else { fac };
+    if role == CommFrequencyRole::Awos
+        && let Some((kind, _)) = awos_info.get(key)
+        && !kind.is_empty()
+    {
+        return kind.clone();
+    }
     let candidate = match role {
         CommFrequencyRole::Approach | CommFrequencyRole::Departure => {
             if !apch_call.is_empty() {
@@ -389,32 +621,85 @@ fn pick_callsign(
     clean_ascii(candidate)
 }
 
+fn pick_sector(
+    raw_sector: &str,
+    freq_use: &str,
+    role: CommFrequencyRole,
+    serviced: &str,
+    fac: &str,
+    atis_info: &BTreeMap<String, AtisInfo>,
+) -> String {
+    let key = if !serviced.is_empty() { serviced } else { fac };
+    if role == CommFrequencyRole::Atis
+        && raw_sector.is_empty()
+        && let Some(info) = atis_info.get(key)
+        && !info.description.is_empty()
+    {
+        return info.description.clone();
+    }
+    if !raw_sector.is_empty() {
+        return raw_sector.to_owned();
+    }
+    let u = freq_use.to_ascii_uppercase();
+    if u.contains("STAR")
+        || u.contains("RAMP")
+        || u.contains("METERING")
+        || u.contains("PRE-TAXI")
+        || u.contains("APRON")
+        || u.contains("CLASS B")
+        || u.contains("CLASS C")
+        || u.contains("HELI")
+        || u.contains("VFR")
+    {
+        return clean_ascii(freq_use);
+    }
+    String::new()
+}
+
+fn pick_hours(
+    role: CommFrequencyRole,
+    raw_hours: &str,
+    serviced: &str,
+    fac: &str,
+    atis_info: &BTreeMap<String, AtisInfo>,
+) -> String {
+    let key = if !serviced.is_empty() { serviced } else { fac };
+    if role == CommFrequencyRole::Atis
+        && let Some(info) = atis_info.get(key)
+        && !info.hours.is_empty()
+    {
+        return info.hours.clone();
+    }
+    raw_hours.to_owned()
+}
+
 fn enrich_remark(
     role: CommFrequencyRole,
     raw_remark: &str,
     serviced: &str,
     fac: &str,
-    awos_phones: &BTreeMap<String, String>,
-    atis_phones: &BTreeMap<String, (String, String)>,
+    awos_info: &BTreeMap<String, (String, String)>,
+    atis_info: &BTreeMap<String, AtisInfo>,
 ) -> String {
     let key = if !serviced.is_empty() { serviced } else { fac };
     if role == CommFrequencyRole::Awos
-        && let Some(phone) = awos_phones.get(key)
-    {
-        return if raw_remark.is_empty() {
-            phone.clone()
-        } else {
-            format!("{phone} · {raw_remark}")
-        };
-    }
-    if role == CommFrequencyRole::Atis
-        && let Some((_hrs, phone)) = atis_phones.get(key)
+        && let Some((_, phone)) = awos_info.get(key)
         && !phone.is_empty()
     {
         return if raw_remark.is_empty() {
             format!("Tel: {phone}")
         } else {
             format!("Tel: {phone} · {raw_remark}")
+        };
+    }
+    if role == CommFrequencyRole::Atis
+        && let Some(info) = atis_info.get(key)
+        && !info.phone.is_empty()
+    {
+        return if raw_remark.is_empty() {
+            format!("Tel: {}", info.phone)
+        } else {
+            format!("Tel: {} · {raw_remark}", info.phone)
         };
     }
     raw_remark.to_owned()
@@ -453,10 +738,30 @@ fn is_agency_site_type(fac_type: &str) -> bool {
 }
 
 fn push_unique_freq(list: &mut Vec<CommFrequencyRecord>, rec: CommFrequencyRecord) {
-    if list
-        .iter()
-        .any(|existing| existing.freq_khz == rec.freq_khz && existing.role == rec.role)
+    if let Some(existing) = list
+        .iter_mut()
+        .find(|existing| existing.freq_khz == rec.freq_khz && existing.role == rec.role)
     {
+        if existing.callsign.is_empty() && !rec.callsign.is_empty() {
+            existing.callsign = rec.callsign;
+        }
+        if existing.hours.is_empty() && !rec.hours.is_empty() {
+            existing.hours = rec.hours;
+        }
+        if !rec.sector.is_empty() && !existing.sector.contains(&rec.sector) {
+            existing.sector = if existing.sector.is_empty() {
+                rec.sector
+            } else {
+                format!("{} · {}", existing.sector, rec.sector)
+            };
+        }
+        if !rec.remark.is_empty() && !existing.remark.contains(&rec.remark) {
+            existing.remark = if existing.remark.is_empty() {
+                rec.remark
+            } else {
+                format!("{} · {}", existing.remark, rec.remark)
+            };
+        }
         return;
     }
     list.push(rec);
@@ -484,16 +789,33 @@ mod tests {
             let mut zw = zip::ZipWriter::new(&mut inner_buf);
             let opts = SimpleFileOptions::default();
             zw.start_file("AWOS.csv", opts).unwrap();
-            zw.write_all(b"ASOS_AWOS_ID,ASOS_AWOS_TYPE,PHONE_NO\r\nSMQ,AWOS-3,908-555-0100\r\n")
-                .unwrap();
+            zw.write_all(
+                b"ASOS_AWOS_ID,ASOS_AWOS_TYPE,PHONE_NO\r\nSMQ,AWOS-3,908-555-0100\r\nCDW,ASOS,631-594-4523\r\n",
+            )
+            .unwrap();
             zw.start_file("ATC_ATIS.csv", opts).unwrap();
-            zw.write_all(b"FACILITY_ID,ATIS_HRS,ATIS_PHONE_NO\r\nEWR,24,973-555-0199\r\n")
-                .unwrap();
+            zw.write_all(
+                b"FACILITY_ID,DESCRIPTION,ATIS_HRS,ATIS_PHONE_NO\r\nEWR,D-ATIS,24,973-555-0199\r\nCDW,,24,631-594-4523\r\n",
+            )
+            .unwrap();
+            zw.start_file("APT_RMK.csv", opts).unwrap();
+            zw.write_all(
+                b"ARPT_ID,REMARK\r\n\
+CDW,FOR CD WHEN ATCT IS CLSD CTC NEWARK APCH AT 800-645-3206.\r\n\
+N51,FOR CD IF UNA VIA GCO CTC NEWARK APCH AT 800-645-3206.\r\n",
+            )
+            .unwrap();
             zw.start_file("FRQ.csv", opts).unwrap();
             zw.write_all(
                 b"FACILITY,FAC_NAME,FACILITY_TYPE,ARTCC_OR_FSS_ID,TOWER_HRS,SERVICED_FACILITY,LAT_DECIMAL,LONG_DECIMAL,TOWER_OR_COMM_CALL,PRIMARY_APPROACH_RADIO_CALL,FREQ,SECTORIZATION,FREQ_USE,REMARK\r\n\
 EWR,NEWARK LIBERTY INTL,ATCT-TRACON,ZNY,24,EWR,40.6925,-74.1687,NEWARK TOWER,NEW YORK APPROACH,118.3,,LCL/P,\r\n\
 EWR,NEWARK LIBERTY INTL,ATCT-TRACON,ZNY,24,EWR,40.6925,-74.1687,NEWARK,,134.825,,ATIS,\r\n\
+CDW,ESSEX COUNTY,ATCT,,0700-2300,CDW,40.8752,-74.2814,CALDWELL,NEWARK,135.5,,ATIS,\r\n\
+CDW,ESSEX COUNTY,ASOS_AWOS,,,CDW,40.8764,-74.2828,,,135.5,,CDW ASOS,\r\n\
+CDW,ESSEX COUNTY,ATCT,,0700-2300,CDW,40.8752,-74.2814,CALDWELL,NEWARK,121.1,,CD/P,\r\n\
+CDW,ESSEX COUNTY,ATCT,,0700-2300,CDW,40.8752,-74.2814,CALDWELL,NEWARK,119.8,,LCL/P,\r\n\
+PHL,PHILADELPHIA INTL,ATCT-TRACON,,24,CDW,40.8752,-74.2814,CALDWELL,NEWARK,132.8,,JAIKE STAR,\r\n\
+N51,SOLBERG,NON-ATCT,,,N51,40.5827,-74.7367,,,122.8,,CTAF,\r\n\
 SMQ,SOMERSET,ASOS_AWOS,,24,SMQ,40.625,-74.670,,,134.375,,AWOS-3,\r\n\
 ANGELS CAMP,ANGELS CAMP RCAG,RCAG,ZOA,24,,38.07,-120.54,OAKLAND CENTER,,126.85,LOW,RCAG,\r\n",
             )
@@ -509,13 +831,37 @@ ANGELS CAMP,ANGELS CAMP RCAG,RCAG,ZOA,24,,38.07,-120.54,OAKLAND CENTER,,126.85,L
         assert_eq!(ewr.len(), 2);
         assert_eq!(ewr[0].role, CommFrequencyRole::Atis);
         assert_eq!(ewr[0].freq_mhz_string(), "134.825");
+        assert_eq!(ewr[0].sector, "D-ATIS");
         assert!(ewr[0].remark.contains("973-555-0199"));
         assert_eq!(ewr[1].role, CommFrequencyRole::Tower);
         assert_eq!(ewr[1].freq_mhz_string(), "118.30");
 
+        let cdw = comms.airport_frequencies("KCDW");
+        let atis = cdw.iter().find(|r| r.role == CommFrequencyRole::Atis).unwrap();
+        assert_eq!(atis.hours, "24");
+        assert!(atis.remark.contains("631-594-4523"));
+        let asos = cdw.iter().find(|r| r.role == CommFrequencyRole::Awos).unwrap();
+        assert_eq!(asos.callsign, "ASOS");
+        assert!(asos.remark.contains("631-594-4523"));
+        let clnc = cdw.iter().find(|r| r.role == CommFrequencyRole::Clearance).unwrap();
+        assert_eq!(clnc.freq_mhz_string(), "121.10");
+        assert_eq!(clnc.callsign, "CALDWELL");
+        assert!(clnc.remark.contains("800-645-3206"));
+        assert!(clnc.remark.contains("Newark Approach (when ATCT closed)"));
+        let apch = cdw.iter().find(|r| r.role == CommFrequencyRole::Approach).unwrap();
+        assert_eq!(apch.sector, "JAIKE STAR");
+
+        let n51 = comms.airport_frequencies("N51");
+        let n51_cd = n51.iter().find(|r| r.role == CommFrequencyRole::Clearance).unwrap();
+        assert_eq!(n51_cd.freq_khz, 0);
+        assert_eq!(n51_cd.freq_mhz_string(), "");
+        assert_eq!(n51_cd.callsign, "Newark Approach");
+        assert!(n51_cd.remark.contains("800-645-3206"));
+
         let smq = comms.airport_frequencies("SMQ");
         assert_eq!(smq.len(), 1);
         assert_eq!(smq[0].role, CommFrequencyRole::Awos);
+        assert_eq!(smq[0].callsign, "AWOS-3");
         assert!(smq[0].remark.contains("908-555-0100"));
 
         let oak = comms.agency_frequencies("OAKLAND ARTCC", 38.39, -119.55, 0, 12_000, 4);
