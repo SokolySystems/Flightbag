@@ -279,6 +279,7 @@ pub struct SimWptIndex {
     version: u32,
     records: Vec<NavPointRecord>,
     grid: BTreeMap<(i16, i16), Vec<u32>>,
+    comms: Option<crate::comms::CommIndex>,
 }
 
 impl SimWptIndex {
@@ -318,11 +319,19 @@ impl SimWptIndex {
                 records.push(rec);
             }
         }
+        let comms = crate::comms::CommIndex::decode_trailer(bytes);
         Some(Self {
             version,
             records,
             grid,
+            comms,
         })
+    }
+
+    /// Embedded FAA NASR communication frequencies (`FBCOMM01` trailer), when present.
+    #[must_use]
+    pub const fn comms(&self) -> Option<&crate::comms::CommIndex> {
+        self.comms.as_ref()
     }
 
     /// Binary format version (`1` for `SIMWPT01`, `2` for `SIMWPT02`).

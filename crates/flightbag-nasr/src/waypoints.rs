@@ -82,6 +82,8 @@ pub struct CompiledWaypoints {
     pub bounds: [f64; 4],
     /// Category and total counts.
     pub counts: WaypointsCounts,
+    /// Optional compiled NASR communication frequencies (`FBCOMM01`), when `FRQ.csv` is present.
+    pub comms: Option<flightbag_core::CommIndex>,
 }
 
 /// Artifact metadata for `nasr_waypoints.bin`.
@@ -283,11 +285,13 @@ fn compile_csv_tables<R: Read + Seek>(
             .then_with(|| a.state.cmp(&b.state))
     });
     counts.total = records.len();
+    let comms = crate::comms::compile_comms_from_csv_zip(inner)?;
 
     Ok(CompiledWaypoints {
         records,
         bounds: bounds.finish(),
         counts,
+        comms,
     })
 }
 
