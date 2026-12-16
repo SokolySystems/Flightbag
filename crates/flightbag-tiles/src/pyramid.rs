@@ -83,6 +83,15 @@ struct PreparedPrimitive<'a> {
 
 /// Builds the complete `(zoom, x, y) -> raw .mvt bytes` pyramid from `volumes`.
 pub fn build_mvt_pyramid(volumes: &[AirspaceVolume]) -> BTreeMap<(u8, u32, u32), Vec<u8>> {
+    build_mvt_pyramid_with_comms(volumes, None)
+}
+
+/// Builds `(zoom, x, y) -> raw .mvt bytes` pyramid from `volumes`, enriching each airspace feature
+/// with `"freqs"` from `comms` when provided.
+pub fn build_mvt_pyramid_with_comms(
+    volumes: &[AirspaceVolume],
+    comms: Option<&flightbag_core::CommIndex>,
+) -> BTreeMap<(u8, u32, u32), Vec<u8>> {
     let primitives = prepare_primitives(volumes);
 
     let mut tile_buckets: BTreeMap<(u8, u32, u32), Vec<usize>> = BTreeMap::new();
@@ -125,7 +134,7 @@ pub fn build_mvt_pyramid(volumes: &[AirspaceVolume]) -> BTreeMap<(u8, u32, u32),
             if tile_polys.is_empty() && tile_lines.is_empty() {
                 continue;
             }
-            let base_attrs = build_poly_attributes(prim);
+            let base_attrs = build_poly_attributes(prim, comms);
             if !tile_polys.is_empty() {
                 poly_features.push(EncodedFeature {
                     id: prim.id,
@@ -827,7 +836,10 @@ fn compute_display_ceiling(vol: &AirspaceVolume) -> (f64, &'static str, i32) {
     }
 }
 
-fn build_poly_attributes(prim: &PreparedPrimitive<'_>) -> Vec<(String, AttributeValue)> {
+fn build_poly_attributes(
+    prim: &PreparedPrimitive<'_>,
+    comms: Option<&flightbag_core::CommIndex>,
+) -> Vec<(String, AttributeValue)> {
     let vol = prim.template;
     let lower_m = round_cm(prim.lower_m);
     let upper_m = round_cm(prim.upper_m);
@@ -908,7 +920,37 @@ fn build_poly_attributes(prim: &PreparedPrimitive<'_>) -> Vec<(String, Attribute
     if let Some(ref ag) = vol.controlling_agency {
         attrs.push(("agency".to_owned(), AttributeValue::String(ag.clone())));
     }
+    if let Some(comms_idx) = comms
+        && let Some((lat_deg, lon_deg)) = volume_centroid_deg(vol)
+    {
+        let query = vol.controlling_agency.as_deref().unwrap_or(&vol.ident);
+        let recs =
+            comms_idx.agency_frequencies(query, lat_deg, lon_deg, prim.lower_ft, prim.upper_ft, 6);
+        if !recs.is_empty() {
+            let encoded = recs
+                .iter()
+                .map(|r| {
+                    let cs = r.callsign.replace(['|', ';'], " ");
+                    let sec = r.sector.replace(['|', ';'], " ");
+                    format!("{}|{}|{}|{}", r.freq_mhz_string(), r.role.code(), cs, sec)
+                })
+                .collect::<Vec<_>>()
+                .join(";");
+            attrs.push(("freqs".to_owned(), AttributeValue::String(encoded)));
+        }
+    }
     attrs
+}
+
+fn volume_centroid_deg(vol: &AirspaceVolume) -> Option<(f64, f64)> {
+    let ring = &vol.polygons.first()?.exterior;
+    if ring.is_empty() {
+        return None;
+    }
+    let count = ring.len() as f64;
+    let sum_lat: f64 = ring.iter().map(|p| p.latitude_deg).sum();
+    let sum_lon: f64 = ring.iter().map(|p| p.longitude_deg).sum();
+    Some((sum_lat / count, sum_lon / count))
 }
 
 fn with_rim_attributes(

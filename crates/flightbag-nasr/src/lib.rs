@@ -16,6 +16,7 @@ pub mod boolean2d;
 pub mod charts;
 pub mod cifp;
 pub mod class_airspace;
+pub mod comms;
 pub mod cycles;
 pub mod dtpp;
 pub mod fetch;
@@ -43,6 +44,7 @@ pub use cifp::{
     compile_cifp_zip, encode_cifp_binary, fetch_cifp_zip, fingerprint_local_cifp_zip,
     probe_cifp_published, write_cifp_pack,
 };
+pub use comms::{compile_comms_from_csv_zip, parse_nasr_comms_zip};
 pub use cycles::{CycleSpec, NasrCycleError, ResolvedCycle};
 pub use dtpp::{
     CompiledDtpp, DEFAULT_DTPP_AIRPORTS, DEFAULT_DTPP_BOUNDS, DTPP_BASE_URL, DtppBinaryArtifact,

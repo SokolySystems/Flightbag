@@ -38,9 +38,11 @@ use flightbag_nasr::waypoints::codes::{
 use flightbag_nasr::waypoints::{
     CompiledWaypoints, SIMWPT02_MAGIC, compile_nasr_waypoints_zip, write_waypoints_pack,
 };
-use flightbag_nasr::{GeoBbox, NasrAirspaceCounts, compile_nasr_airspace_zip};
+use flightbag_nasr::{
+    GeoBbox, NasrAirspaceCounts, compile_nasr_airspace_zip, parse_nasr_comms_zip,
+};
 use flightbag_tiles::{
-    IpfsOptions, RollingManifest, add_terrain_entries, build_airspace_pmtiles,
+    IpfsOptions, RollingManifest, add_terrain_entries, build_airspace_pmtiles_with_comms,
     build_raster_chart_pmtiles, build_rolling_manifest, select_active_entry, write_chart_manifest,
     write_cycle_manifest, write_local_vfr_sectional_style, write_local_vfr_style,
     write_rolling_manifest,
@@ -558,12 +560,18 @@ fn run_build_nasr(
     if bbox_filter.is_none() && !skip_qa_floors {
         verify_national_qa_floors(&compiled.counts)?;
     }
+    let comms = parse_nasr_comms_zip(&nasr_fp.path)?;
 
     let pmtiles_path = out_dir.join("airspace.pmtiles");
     let manifest_path = out_dir.join("manifest.json");
     let vfr_style_path = out_dir.join("airspace_vfr.json");
     let vfr_sec_style_path = out_dir.join("airspace_vfr_sectional.json");
-    let stats = build_airspace_pmtiles(&compiled.volumes, &resolved, &pmtiles_path)?;
+    let stats = build_airspace_pmtiles_with_comms(
+        &compiled.volumes,
+        comms.as_ref(),
+        &resolved,
+        &pmtiles_path,
+    )?;
     let (_core_manifest, published) = write_cycle_manifest(
         &resolved,
         &nasr_fp,
@@ -1979,6 +1987,7 @@ mod tests {
                 fixes: 60_000,
                 total: 71_500,
             },
+            comms: None,
         }
     }
 

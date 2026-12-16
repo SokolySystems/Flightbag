@@ -142,8 +142,22 @@ pub fn build_airspace_pmtiles(
     cycle: &ResolvedCycle,
     output_pmtiles: &Path,
 ) -> Result<AirspaceArchiveStats, ArchiveError> {
+    build_airspace_pmtiles_with_comms(volumes, None, cycle, output_pmtiles)
+}
+
+/// Encodes `volumes` into `z2..=10` Mapbox Vector Tiles with optional NASR `"freqs"` metadata.
+///
+/// # Errors
+///
+/// Returns [`ArchiveError`] if `output_pmtiles` cannot be created or finalized.
+pub fn build_airspace_pmtiles_with_comms(
+    volumes: &[AirspaceVolume],
+    comms: Option<&flightbag_core::CommIndex>,
+    cycle: &ResolvedCycle,
+    output_pmtiles: &Path,
+) -> Result<AirspaceArchiveStats, ArchiveError> {
     let bounds = dataset_bounds(volumes);
-    let tiles = pyramid::build_mvt_pyramid(volumes);
+    let tiles = pyramid::build_mvt_pyramid_with_comms(volumes, comms);
     let tile_count = tiles.len();
     let (size_bytes, sha256_hex) = archive::write_pmtiles_archive(
         &tiles,

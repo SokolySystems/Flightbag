@@ -23,6 +23,7 @@ extern crate alloc;
 pub mod airport;
 mod airspace;
 mod cifp;
+pub mod comms;
 mod cycle;
 mod edition;
 mod geoid;
@@ -50,6 +51,9 @@ pub use cifp::{
     AirwayRouteClass, AltitudeConstraintKind, CifpAirway, CifpAirwayFix, CifpProcedure,
     CifpProcedureLeg, CifpTransition, CifpWaypointKind, PathTerminator, ProcedureKind,
     ProcedurePhase,
+};
+pub use comms::{
+    AgencyFreqSite, CommFrequencyRecord, CommFrequencyRole, CommIndex, FBCOMM01_MAGIC,
 };
 pub use cycle::{AIRAC_CYCLE_SECONDS, AiracCycle, FlightbagError};
 pub use edition::{AuthoritySource, EditionManifest, SourceDigest};

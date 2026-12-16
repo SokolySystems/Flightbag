@@ -68,6 +68,9 @@ pub fn encode_waypoints_binary(
     out.extend_from_slice(&record_count.to_le_bytes());
     out.extend_from_slice(&table);
     out.extend_from_slice(&string_pool);
+    if let Some(ref comms) = compiled.comms {
+        out.extend_from_slice(&comms.encode_trailer());
+    }
     Ok(out)
 }
 
