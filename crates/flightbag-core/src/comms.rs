@@ -155,15 +155,20 @@ pub struct CommFrequencyRecord {
 }
 
 impl CommFrequencyRecord {
-    /// Returns true when the frequency lies inside the civil VHF aeronautical band (`108.000..=137.000 MHz`).
+    /// Returns true when the frequency lies inside the civil VHF aeronautical band (`108.000..=137.000 MHz`),
+    /// or represents a phone-only (`freq_khz == 0`) civil clearance entry.
     #[must_use]
     pub const fn is_vhf(&self) -> bool {
-        self.freq_khz >= 108_000 && self.freq_khz <= 137_000
+        self.freq_khz == 0 || (self.freq_khz >= 108_000 && self.freq_khz <= 137_000)
     }
 
     /// Formats [`Self::freq_khz`] cleanly in MHz (2 decimals normally, 3 decimals for 25/8.33 kHz steps ending in `5`).
+    /// Returns an empty string for phone-only (`freq_khz == 0`) entries.
     #[must_use]
     pub fn freq_mhz_string(&self) -> String {
+        if self.freq_khz == 0 {
+            return String::new();
+        }
         let whole = self.freq_khz / 1_000;
         let frac = self.freq_khz % 1_000;
         if frac.is_multiple_of(10) {
