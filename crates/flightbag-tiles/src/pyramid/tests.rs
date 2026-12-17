@@ -218,7 +218,7 @@ fn source_datums_survive_equal_metres_and_only_finite_limits_emit_a_ceiling() {
 
 #[test]
 fn class_e_transition_band_is_separate_from_sector_ceiling() {
-    let volumes = [AirspaceVolume {
+    let mut volumes = [AirspaceVolume {
         airspace_key: "E5".into(),
         ident: String::new(),
         name: "Transition".into(),
@@ -228,7 +228,7 @@ fn class_e_transition_band_is_separate_from_sector_ceiling() {
             local_type: ControlledLocalType::ClassE5Transition,
         },
         lower: VerticalLimit::agl_ft(700),
-        upper: VerticalLimit::msl_ft(18_000),
+        upper: VerticalLimit::msl_ft(18_000).with_source(flightbag_core::LimitSource::AndAbove),
         hours_of_use: None,
         controlling_agency: None,
         polygons: rect_poly(-118.40, 35.20, -117.80, 35.70),
@@ -236,7 +236,15 @@ fn class_e_transition_band_is_separate_from_sector_ceiling() {
     let primitives = prepare_primitives(&volumes);
     let prim = primitives.first().unwrap();
     assert_eq!(prim.display_upper, VerticalLimit::agl_ft(1_200));
-    assert_eq!(prim.sector_upper, VerticalLimit::msl_ft(18_000));
+    assert_eq!(prim.sector_upper, volumes[0].upper);
+    let attrs = build_poly_attributes(prim, None);
+    assert!(attrs.contains(&(
+        "sector_upper_descriptor".into(),
+        AttributeValue::String("AA".into())
+    )));
+    volumes[0].upper = VerticalLimit::msl_ft(18_000);
+    let explicit = prepare_primitives(&volumes);
+    assert_eq!(explicit[0].display_upper, volumes[0].upper);
 }
 
 #[test]

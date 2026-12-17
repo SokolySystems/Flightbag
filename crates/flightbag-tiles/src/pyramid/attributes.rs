@@ -133,6 +133,12 @@ pub(super) fn build_poly_attributes(
         ("name".to_owned(), AttributeValue::String(vol.name.clone())),
     ];
     attrs.extend(vertical_attributes(prim));
+    if let Some(desc) = prim.sector_upper.source.descriptor() {
+        attrs.push((
+            "sector_upper_descriptor".into(),
+            AttributeValue::String(desc.to_owned()),
+        ));
+    }
 
     if prim.include_sector
         && let Some(ref sec) = vol.sector

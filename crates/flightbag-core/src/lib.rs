@@ -45,7 +45,8 @@ pub use airport::{
 };
 pub use airspace::{
     AirspaceClassification, AirspacePolygon, AirspaceVolume, AltitudeDatum,
-    ControlledAirspaceClass, ControlledLocalType, METRES_PER_FOOT, SuaKind, VerticalLimit,
+    ControlledAirspaceClass, ControlledLocalType, LimitSource, METRES_PER_FOOT, SuaKind,
+    VerticalLimit,
 };
 pub use cifp::{
     AirwayRouteClass, AltitudeConstraintKind, CifpAirway, CifpAirwayFix, CifpProcedure,

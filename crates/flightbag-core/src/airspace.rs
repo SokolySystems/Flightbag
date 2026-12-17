@@ -193,6 +193,28 @@ impl AltitudeDatum {
     }
 }
 
+/// How to interpret the altitude carried by a vertical limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LimitSource {
+    /// A defined limit or explicit unlimited reference.
+    Defined,
+    /// NASR `AA` (and above). The numeric height is for chart placement only.
+    AndAbove,
+    /// The source has no numeric ceiling and does not specify `AA` or `UNL`.
+    Unspecified,
+}
+
+impl LimitSource {
+    /// Descriptor of a nominal chart height, if any.
+    pub const fn descriptor(self) -> Option<&'static str> {
+        match self {
+            Self::Defined => None,
+            Self::AndAbove => Some("AA"),
+            Self::Unspecified => Some("unspecified"),
+        }
+    }
+}
+
 /// Floor or ceiling altitude of an airspace volume.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct VerticalLimit {
@@ -203,6 +225,8 @@ pub struct VerticalLimit {
     /// When `true`, boundary is exclusive (`ABV` / `ANI` for floors rendered as `+XX`,
     /// or `BLW` / `TNI` / `TBNI` for ceilings rendered as `-XX`).
     pub exclusive: bool,
+    /// Distinguishes a chart step from a defined altitude.
+    pub source: LimitSource,
 }
 
 impl VerticalLimit {
@@ -211,6 +235,7 @@ impl VerticalLimit {
         datum: AltitudeDatum::Surface,
         value_ft: 0,
         exclusive: false,
+        source: LimitSource::Defined,
     };
 
     /// Constructs a limit in feet above ground level (`AGL`).
@@ -222,6 +247,7 @@ impl VerticalLimit {
                 datum: AltitudeDatum::Agl,
                 value_ft: feet,
                 exclusive: false,
+                source: LimitSource::Defined,
             }
         }
     }
@@ -232,6 +258,7 @@ impl VerticalLimit {
             datum: AltitudeDatum::Msl,
             value_ft: feet,
             exclusive: false,
+            source: LimitSource::Defined,
         }
     }
 
@@ -241,16 +268,25 @@ impl VerticalLimit {
             datum: AltitudeDatum::FlightLevel,
             value_ft: (fl as i32) * 100,
             exclusive: false,
+            source: LimitSource::Defined,
         }
     }
 
-    /// Constructs an unlimited ceiling capped at `nominal_cap_ft` (typically `60_000 ft`) for 3D rendering.
+    /// Constructs an unlimited ceiling. The nominal height is never a published boundary.
     pub const fn unlimited(nominal_cap_ft: i32) -> Self {
         Self {
             datum: AltitudeDatum::Unlimited,
             value_ft: nominal_cap_ft,
             exclusive: false,
+            source: LimitSource::Defined,
         }
+    }
+
+    /// Associates a chart height with its NASR definition.
+    #[must_use]
+    pub const fn with_source(mut self, source: LimitSource) -> Self {
+        self.source = source;
+        self
     }
 
     /// Returns this limit with explicit boundary exclusivity (`ANI`/`ABV` floor or `TNI`/`BLW` ceiling).

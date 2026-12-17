@@ -360,6 +360,9 @@ fn approx_footprint_deg2(vol: &AirspaceVolume) -> f64 {
 // Chart transition bands describe the visible Class E step only. Flight levels and other
 // finite SUA ceilings keep the source altitude, even when the floor itself is above FL180.
 fn display_ceiling(vol: &AirspaceVolume) -> VerticalLimit {
+    if vol.upper.source == flightbag_core::LimitSource::Defined {
+        return vol.upper;
+    }
     match vol.classification {
         AirspaceClassification::Controlled {
             local_type: ControlledLocalType::ClassE5Transition,
