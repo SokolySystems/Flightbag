@@ -62,6 +62,19 @@ pub(super) fn normalize_complex_shelves(shelves: Vec<RawClassShelf>) -> Vec<RawC
     out
 }
 
+// A corridor can have separate floors above and below it at the very same
+// coordinates, even when neither row carries the EXCLUSION flag.
+fn overlap_in_height(a: &RawClassShelf, b: &RawClassShelf) -> bool {
+    let comparable = |lo: VerticalLimit, hi: VerticalLimit| {
+        lo.datum == hi.datum
+            || (lo.datum == AltitudeDatum::Surface && hi.datum == AltitudeDatum::Msl)
+    };
+    comparable(a.lower, b.upper)
+        && comparable(b.lower, a.upper)
+        && a.lower.value_ft < b.upper.value_ft
+        && b.lower.value_ft < a.upper.value_ft
+}
+
 // Local cutouts own their footprint. For partial overlaps the lower shelf
 // takes the shared strip so taller outer sectors do not cover the core.
 fn resolve_overlaps(cleaned: &mut [RawClassShelf]) {
@@ -84,7 +97,7 @@ fn resolve_overlaps(cleaned: &mut [RawClassShelf]) {
         };
         let area_item = areas.get(idx).copied().unwrap_or(0.0);
         for (other_idx, other) in snapshot.iter().enumerate() {
-            if idx == other_idx || other.exclusion {
+            if idx == other_idx || other.exclusion || !overlap_in_height(item, other) {
                 continue;
             }
             let Some(other_bbox) = bboxes.get(other_idx).copied().flatten() else {
@@ -210,7 +223,7 @@ fn subtract_tier_against_cutters(
 }
 
 fn is_msl_like(datum: AltitudeDatum) -> bool {
-    matches!(datum, AltitudeDatum::Msl | AltitudeDatum::FlightLevel)
+    datum == AltitudeDatum::Msl
 }
 
 fn is_zero_or_msl(limit: VerticalLimit) -> bool {

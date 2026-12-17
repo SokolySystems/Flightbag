@@ -305,3 +305,43 @@ fn preserves_local_relief_cutouts_and_trims_outer_wedges_from_sfc_cores() {
             .is_some_and(|w| { intersect_polygons(&w.polygons, &sna_core.polygons).is_empty() })
     );
 }
+
+#[test]
+fn shared_footprints_keep_disjoint_bravo_bands_without_an_exclusion_flag() {
+    for (ident, sector, bottom, lower_top, upper_base, top) in [
+        ("SAN", "AREA D", 1800, 3200, 6800, 10000),
+        ("SAN", "AREA F", 0, 3200, 4800, 10000),
+        ("MSY", "AREA F", 0, 1000, 2000, 7000),
+    ] {
+        let lower = RawClassShelf {
+            ident: ident.into(),
+            name: format!("{ident} CLASS B"),
+            sector: Some(sector.into()),
+            class: ControlledAirspaceClass::ClassB,
+            local_type: ControlledLocalType::ClassB,
+            lower: if bottom == 0 {
+                VerticalLimit::SURFACE
+            } else {
+                VerticalLimit::msl_ft(bottom)
+            },
+            upper: VerticalLimit::msl_ft(lower_top),
+            hours: None,
+            comm_name: None,
+            exclusion: false,
+            polygons: rect_poly(-117.32, 32.82, -117.29, 32.88),
+        };
+        let upper = RawClassShelf {
+            lower: VerticalLimit::msl_ft(upper_base),
+            upper: VerticalLimit::msl_ft(top),
+            ..lower.clone()
+        };
+        let bands = normalize_volumes(vec![upper, lower], None);
+        let mut limits: Vec<_> = bands
+            .iter()
+            .map(|v| (v.lower.value_ft, v.upper.value_ft))
+            .collect();
+        limits.sort_unstable();
+        assert_eq!(limits, vec![(bottom, lower_top), (upper_base, top)]);
+        assert!(bands.iter().all(|v| !v.polygons.is_empty()));
+    }
+}

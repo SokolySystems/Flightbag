@@ -277,3 +277,46 @@ fn adjacent_named_warning_areas_do_not_inherit_each_others_ceiling() {
         );
     }
 }
+
+#[test]
+fn adjacent_surface_sectors_keep_their_own_identity_and_top() {
+    let short = AirspaceVolume {
+        airspace_key: "ABC C".into(),
+        ident: "ABC".into(),
+        name: "ABC CLASS C".into(),
+        sector: None,
+        classification: AirspaceClassification::Controlled {
+            class: ControlledAirspaceClass::ClassC,
+            local_type: ControlledLocalType::ClassC,
+        },
+        lower: VerticalLimit::SURFACE,
+        upper: VerticalLimit::msl_ft(3200),
+        hours_of_use: None,
+        controlling_agency: None,
+        polygons: rect_poly(-98., 33., -97.9, 33.1),
+    };
+    let tall = AirspaceVolume {
+        upper: VerticalLimit::msl_ft(5000),
+        polygons: rect_poly(-97.9, 33., -97.8, 33.1),
+        ..short.clone()
+    };
+    let adjacent = AirspaceVolume {
+        airspace_key: "XYZ C".into(),
+        ident: "XYZ".into(),
+        name: "XYZ CLASS C".into(),
+        polygons: rect_poly(-97.8, 33., -97.7, 33.1),
+        ..tall.clone()
+    };
+    let volumes = [short, tall, adjacent];
+    let prims = prepare_primitives(&volumes);
+    let mut labels: Vec<_> = prims
+        .iter()
+        .filter(|p| {
+            p.lower.value_ft == 0
+                && matches!(p.part, ManifoldPart::Walls { .. } | ManifoldPart::Full)
+        })
+        .map(|p| (p.template.ident.as_str(), p.sector_upper.value_ft))
+        .collect();
+    labels.sort_unstable();
+    assert_eq!(labels, vec![("ABC", 3200), ("ABC", 5000), ("XYZ", 5000)]);
+}

@@ -1,46 +1,47 @@
 //! Exposed surfaces of adjoining sectors. Slice only where the planes have a common ordering.
 use super::*;
 
-/// Groups eligible volumes for manifold slicing:
-/// - `Class B` and `Class C` volumes group into spatially connected components of the same class
-///   (so touching complexes like Washington Tri-Area `DCA`/`IAD`/`BWI`/`ADW` and multi-sector
-///   complexes like New York Class B or `KSNA` Class C dissolve shared-ceiling boundaries).
-/// - Named HIGH and LOW sectors can share a notice key while publishing different limits.
+/// A shared wall carries one name and one sector ceiling. Nearby airports
+/// and sectors with different ceilings need separate labels and pick results.
 pub(super) fn build_manifold_groups(volumes: &[AirspaceVolume]) -> Vec<Vec<&AirspaceVolume>> {
-    let mut bc_buckets: BTreeMap<u8, Vec<(&AirspaceVolume, GeoBbox)>> = BTreeMap::new();
+    let mut bc_buckets: BTreeMap<_, Vec<(&AirspaceVolume, GeoBbox)>> = BTreeMap::new();
     let mut keyed_groups: BTreeMap<_, Vec<&AirspaceVolume>> = BTreeMap::new();
 
     for vol in volumes {
         if zoom_eligibility(vol).is_none() {
             continue;
         }
-        match vol.classification {
+        let identity = (
+            vol.classification,
+            vol.airspace_key.as_str(),
+            vol.name.as_str(),
+        );
+        if matches!(
+            vol.classification,
             AirspaceClassification::Controlled {
-                class: ControlledAirspaceClass::ClassB,
+                class: ControlledAirspaceClass::ClassB | ControlledAirspaceClass::ClassC,
                 ..
-            } => {
-                if let Some(bb) = polygons_bbox(&vol.polygons) {
-                    bc_buckets.entry(0).or_default().push((vol, bb));
-                }
             }
-            AirspaceClassification::Controlled {
-                class: ControlledAirspaceClass::ClassC,
-                ..
-            } => {
-                if let Some(bb) = polygons_bbox(&vol.polygons) {
-                    bc_buckets.entry(1).or_default().push((vol, bb));
-                }
-            }
-            _ => {
-                keyed_groups
-                    .entry((
-                        vol.classification,
-                        vol.airspace_key.as_str(),
-                        vol.name.as_str(),
-                    ))
+        ) {
+            if let Some(bb) = polygons_bbox(&vol.polygons) {
+                bc_buckets
+                    .entry((identity, vol.upper))
                     .or_default()
-                    .push(vol);
+                    .push((vol, bb));
             }
+        } else {
+            let ceiling = matches!(
+                vol.classification,
+                AirspaceClassification::Controlled {
+                    class: ControlledAirspaceClass::ClassD,
+                    ..
+                }
+            )
+            .then_some(vol.upper);
+            keyed_groups
+                .entry((identity, ceiling))
+                .or_default()
+                .push(vol);
         }
     }
 
