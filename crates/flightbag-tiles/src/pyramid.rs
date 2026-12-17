@@ -14,8 +14,9 @@ use flightbag_nasr::boolean2d::{
 };
 
 use crate::clip::{
-    BoundaryChain, ProjectedPolygon, TILE_EXTENT, boundary_chains, clip_chains_to_tile,
+    BoundaryChain, ProjectedPolygon, boundary_chains, clip_chains_to_tile,
     clip_filtered_chains_to_tile, clip_polygons_to_tile, covered_tiles, project_polygon,
+    tile_extent,
 };
 use crate::mvt::{AttributeValue, EncodedFeature, FeatureGeometry, MvtLayerInput, encode_tile};
 
@@ -139,12 +140,12 @@ pub fn build_mvt_pyramid_with_comms(
         let mvt_bytes = encode_tile(&[
             MvtLayerInput {
                 name: "airspace".to_owned(),
-                extent: TILE_EXTENT as u32,
+                extent: tile_extent(zoom),
                 features: poly_features,
             },
             MvtLayerInput {
                 name: "airspace_boundary".to_owned(),
-                extent: TILE_EXTENT as u32,
+                extent: tile_extent(zoom),
                 features: line_features,
             },
         ]);

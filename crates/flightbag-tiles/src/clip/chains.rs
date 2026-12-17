@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 
 use super::{
-    CLIP_BUFFER, ProjectedPolygon, TILE_EXTENT, degenerate, liang_barsky_clip, mercator01_to_tile,
+    ProjectedPolygon, TILE_PADDING, degenerate, liang_barsky_clip, mercator01_to_tile,
     point_segment_dist_sq, rdp_polyline, simplify_closed_ring, to_tile_ring,
 };
 
@@ -51,7 +51,7 @@ impl BoundaryChain {
 
     fn misses_tile(&self, zoom: u8, tile_x: u32, tile_y: u32) -> bool {
         let n = f64::from(1_u32 << zoom);
-        let pad = CLIP_BUFFER / TILE_EXTENT;
+        let pad = TILE_PADDING;
         let [min_x, min_y, max_x, max_y] = self.bbox;
         max_x < (f64::from(tile_x) - pad) / n
             || min_x > (f64::from(tile_x) + 1.0 + pad) / n
@@ -140,11 +140,11 @@ pub fn clip_chains_to_tile(
         if chain.closed {
             let ring = simplify_closed_ring(&pts, SIMPLIFY_TOL_UNITS);
             if ring.len() >= 3 {
-                clip_chain_as_lines(&ring, true, &mut lines);
+                clip_chain_as_lines(&ring, true, zoom, &mut lines);
             }
         } else {
             let line = rdp_polyline(&pts, SIMPLIFY_TOL_UNITS * SIMPLIFY_TOL_UNITS);
-            clip_chain_as_lines(&line, false, &mut lines);
+            clip_chain_as_lines(&line, false, zoom, &mut lines);
         }
     }
     degenerate::clean_lines(lines)
@@ -177,6 +177,7 @@ pub fn clip_filtered_chains_to_tile(
                     liang_barsky_clip(
                         mercator01_to_tile(prev[0], prev[1], zoom, tile_x, tile_y),
                         mercator01_to_tile(next[0], next[1], zoom, tile_x, tile_y),
+                        zoom,
                     )
                 })
                 .flatten();
@@ -245,11 +246,11 @@ fn extend_run(
 
 /// Clips the tile-unit chain `pts` to the tile buffer as polylines; for a closed chain, a run
 /// that leaves through the start and comes back at the end is joined into one.
-fn clip_chain_as_lines(pts: &[[f64; 2]], closed: bool, out: &mut Vec<Vec<(i32, i32)>>) {
+fn clip_chain_as_lines(pts: &[[f64; 2]], closed: bool, zoom: u8, out: &mut Vec<Vec<(i32, i32)>>) {
     let mut runs: Vec<Vec<(i32, i32)>> = Vec::new();
     let mut run = Vec::new();
     for (a, b) in segments(pts, closed) {
-        extend_run(liang_barsky_clip(a, b), &mut run, &mut runs);
+        extend_run(liang_barsky_clip(a, b, zoom), &mut run, &mut runs);
     }
     if run.len() >= 2 {
         runs.push(run);

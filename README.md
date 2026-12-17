@@ -39,7 +39,7 @@ closed-loop simulation (`Simulate`).
 | `flightbag-core` | Yes (`alloc`) | Cycle grid (`AiracCycle`), `EditionManifest`, `AirspaceVolume`, `AirportSurfaceGraph`, `SpecialFlightRuleArea` |
 | `flightbag` | Yes (`alloc`) | Umbrella re-export crate for flight/EFB/renderer consumers |
 | `flightbag-nasr` | `std` | Pure-Rust FAA 28-day NASR fetcher, ESRI Shapefile reader (`Class_Airspace`), AIXM 5.1 SUA 3D CSG parser (`SaaSubscriberFile`), and boolean shelf normalizer |
-| `flightbag-tiles` | `std` | Pure-Rust MVT 2.1 protobuf encoder (`z2..=10`), `[-64, 4160]` polygon/line tile clipper, and `PMTiles` v3 + `manifest.json` writer |
+| `flightbag-tiles` | `std` | Pure-Rust MVT 2.1 protobuf encoder (`z2..=10`), polygon and line clipping with a 1/64-tile buffer, and `PMTiles` v3 + `manifest.json` writer |
 | `flightbag-cli` | `std` | `flightbag` CLI (`plan`, `probe-*`, `build-*`, `ipfs-cid`, `ipfs-dir`, `manifest`, `index`, `sync`) |
 
 ## Building NASR 3D Airspace Locally

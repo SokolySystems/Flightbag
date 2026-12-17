@@ -1,4 +1,4 @@
-//! Web Mercator tile projection, zoom simplification, and buffered `[-64, 4160]` clipping
+//! Web Mercator tile projection, zoom simplification, and buffered clipping
 //! for polygons and boundary lines.
 
 use std::f64::consts::PI;
@@ -18,13 +18,30 @@ pub use chains::{
     BoundaryChain, boundary_chains, clip_chains_to_tile, clip_filtered_chains_to_tile,
 };
 
-/// Standard MVT tile coordinate extent (`4096`).
+/// Airspace coordinate extent used by the overview layers.
 pub const TILE_EXTENT: f64 = 4_096.0;
 
-/// Guard band outside `[0, 4096]` so `maplibre-rs` distinguishes interior vertices from tile seams.
-const CLIP_BUFFER: f64 = 64.0;
-const CLIP_MIN: f64 = -CLIP_BUFFER;
-const CLIP_MAX: f64 = TILE_EXTENT + CLIP_BUFFER;
+/// The z8 inspection tile and its detail children share one ground grid. A shelf
+/// edge must stay in place as the user zooms. At Hudson latitudes one unit is
+/// under four metres and the buffered coordinates still fit in a signed i16.
+/// The z7 search catalog uses the same extent as z8.
+#[must_use]
+pub const fn tile_extent(zoom: u8) -> u32 {
+    match zoom {
+        0..=6 => TILE_EXTENT as u32,
+        7 | 8 => 32_000,
+        9 => 16_000,
+        _ => 8_000,
+    }
+}
+
+const TILE_PADDING: f64 = 1.0 / 64.0;
+
+fn clip_bounds(zoom: u8) -> (f64, f64) {
+    let extent = f64::from(tile_extent(zoom));
+    let buffer = extent * TILE_PADDING;
+    (-buffer, extent + buffer)
+}
 
 const MAX_MERCATOR_LAT: f64 = 85.051_128_78;
 
@@ -38,12 +55,13 @@ pub fn lon_lat_to_mercator01(lon_deg: f64, lat_deg: f64) -> [f64; 2] {
     [x, y]
 }
 
-/// Converts normalized `[0, 1]^2` Web Mercator coordinates into tile-local `[0, 4096]` space.
+/// Converts normalized `[0, 1]^2` Web Mercator coordinates into tile-local coordinates.
 pub fn mercator01_to_tile(mx: f64, my: f64, zoom: u8, tile_x: u32, tile_y: u32) -> [f64; 2] {
     let n = f64::from(1_u32 << zoom);
+    let extent = f64::from(tile_extent(zoom));
     [
-        (mx * n - f64::from(tile_x)) * TILE_EXTENT,
-        (my * n - f64::from(tile_y)) * TILE_EXTENT,
+        (mx * n - f64::from(tile_x)) * extent,
+        (my * n - f64::from(tile_y)) * extent,
     ]
 }
 
@@ -57,7 +75,7 @@ pub fn covered_tiles(
 ) -> Option<(u32, u32, u32, u32)> {
     let n = 1_u32 << zoom;
     let nf = f64::from(n);
-    let pad = CLIP_BUFFER / TILE_EXTENT;
+    let pad = TILE_PADDING;
     let x0 = ((min_mx * nf - pad).floor() as i64).clamp(0, i64::from(n) - 1) as u32;
     let x1 = ((max_mx * nf + pad).floor() as i64).clamp(0, i64::from(n) - 1) as u32;
     let y0 = ((min_my * nf - pad).floor() as i64).clamp(0, i64::from(n) - 1) as u32;
@@ -116,7 +134,7 @@ pub fn project_polygon(poly: &AirspacePolygon) -> Option<ProjectedPolygon> {
     })
 }
 
-/// Clips a slice of [`ProjectedPolygon`]s to `(zoom, tile_x, tile_y)`'s `[-64, 4160]` clip box,
+/// Clips a slice of [`ProjectedPolygon`]s to `(zoom, tile_x, tile_y)`'s buffered clip box,
 /// returning integer MVT [`TilePolygon`]s; their outlines come from [`clip_chains_to_tile`].
 pub fn clip_polygons_to_tile(
     polys: &[ProjectedPolygon],
@@ -125,18 +143,14 @@ pub fn clip_polygons_to_tile(
     tile_y: u32,
 ) -> Vec<TilePolygon> {
     let n = f64::from(1_u32 << zoom);
-    let pad = CLIP_BUFFER / TILE_EXTENT;
+    let pad = TILE_PADDING;
     let t_min_mx = (f64::from(tile_x) - pad) / n;
     let t_max_mx = (f64::from(tile_x) + 1.0 + pad) / n;
     let t_min_my = (f64::from(tile_y) - pad) / n;
     let t_max_my = (f64::from(tile_y) + 1.0 + pad) / n;
 
-    let clip_rect = vec![
-        [CLIP_MIN, CLIP_MIN],
-        [CLIP_MAX, CLIP_MIN],
-        [CLIP_MAX, CLIP_MAX],
-        [CLIP_MIN, CLIP_MAX],
-    ];
+    let (lo, hi) = clip_bounds(zoom);
+    let clip_rect = vec![[lo, lo], [hi, lo], [hi, hi], [lo, hi]];
 
     let mut subj_shapes: Vec<Vec<Vec<[f64; 2]>>> = Vec::new();
 
@@ -301,7 +315,8 @@ fn point_segment_dist_sq(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
     ex * ex + ey * ey
 }
 
-fn liang_barsky_clip(a: [f64; 2], b: [f64; 2]) -> Option<([f64; 2], [f64; 2])> {
+fn liang_barsky_clip(a: [f64; 2], b: [f64; 2], zoom: u8) -> Option<([f64; 2], [f64; 2])> {
+    let (lo, hi) = clip_bounds(zoom);
     let [x0, y0] = a;
     let [x1, y1] = b;
     let dx = x1 - x0;
@@ -309,12 +324,7 @@ fn liang_barsky_clip(a: [f64; 2], b: [f64; 2]) -> Option<([f64; 2], [f64; 2])> {
     let mut t0 = 0.0_f64;
     let mut t1 = 1.0_f64;
 
-    for (p, q) in [
-        (-dx, x0 - CLIP_MIN),
-        (dx, CLIP_MAX - x0),
-        (-dy, y0 - CLIP_MIN),
-        (dy, CLIP_MAX - y0),
-    ] {
+    for (p, q) in [(-dx, x0 - lo), (dx, hi - x0), (-dy, y0 - lo), (dy, hi - y0)] {
         if p.abs() <= 1e-12 {
             if q < 0.0 {
                 return None;

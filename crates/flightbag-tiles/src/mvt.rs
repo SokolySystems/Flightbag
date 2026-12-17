@@ -55,7 +55,7 @@ pub struct EncodedFeature {
 pub struct MvtLayerInput {
     /// Layer name (e.g. `"airspace"`, `"airspace_boundary"`).
     pub name: String,
-    /// Tile coordinate extent (`4096`).
+    /// Tile coordinate extent in layer grid units.
     pub extent: u32,
     /// Encoded features in draw/query order.
     pub features: Vec<EncodedFeature>,

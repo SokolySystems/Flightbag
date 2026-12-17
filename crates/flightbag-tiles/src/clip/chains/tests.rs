@@ -91,9 +91,11 @@ fn chains_clip_without_the_shared_edge_and_closed_rings_as_before() {
     // At z2 the whole square pair falls in tile (0, 0).
     let pair = [poly(&[A, B, C, D], &[]), poly(&[B, E, F, C], &[])];
     let lines = clip_chains_to_tile(&boundary_chains(&pair), 2, 0, 0);
-    // B and C in tile units at z2 (4 tiles of 4096 across).
-    let b_px = (3277, 1638);
-    let c_px = (3277, 3277);
+    let project = |[x, y]: [f64; 2]| {
+        let [u, v] = mercator01_to_tile(x, y, 2, 0, 0);
+        (u.round() as i32, v.round() as i32)
+    };
+    let (b_px, c_px) = (project(B), project(C));
     for line in &lines {
         for w in line.windows(2) {
             assert!(
@@ -114,7 +116,7 @@ fn liang_barsky_and_ring_clipper_preserve_exact_endpoints_and_stitch_wraparound(
         [400.0, 1400.0],
     ];
     let mut runs = Vec::new();
-    clip_chain_as_lines(&inside, true, &mut runs);
+    clip_chain_as_lines(&inside, true, 8, &mut runs);
     assert_eq!(runs.len(), 1);
     assert_eq!(
         runs.first().map(Vec::as_slice),
@@ -132,20 +134,68 @@ fn liang_barsky_and_ring_clipper_preserve_exact_endpoints_and_stitch_wraparound(
 
     // Ring starts inside the clip box, exits on `+X`, and re-enters before `first`:
     // wraparound stitching merges tail + head into one continuous polyline.
+    let extent = f64::from(crate::clip::tile_extent(8));
     let crossing = [
-        [3500.0, 1000.0],
-        [5000.0, 1500.0],
-        [5000.0, 2500.0],
-        [3500.0, 3000.0],
+        [extent - 600.0, 1000.0],
+        [extent + 900.0, 1500.0],
+        [extent + 900.0, 2500.0],
+        [extent - 600.0, 3000.0],
     ];
     let mut clipped_runs = Vec::new();
-    clip_chain_as_lines(&crossing, true, &mut clipped_runs);
+    clip_chain_as_lines(&crossing, true, 8, &mut clipped_runs);
     assert_eq!(clipped_runs.len(), 1);
     if let Some(run) = clipped_runs.first() {
         assert_eq!(run.len(), 4);
+        let right = (extent * (1.0 + TILE_PADDING)) as i32;
+        let inside = -((extent * TILE_PADDING) as i32)..=right;
+        assert_eq!(run.iter().filter(|&&(x, _)| x == right).count(), 2);
+        assert!(i16::try_from(right).is_ok());
         assert!(
             run.iter()
-                .all(|&(x, y)| { (-64..=4160).contains(&x) && (-64..=4160).contains(&y) })
+                .all(|(x, y)| inside.contains(x) && inside.contains(y))
         );
+    }
+}
+
+#[test]
+fn a_ten_metre_strip_keeps_both_edges_aligned_at_inspection_and_detail_zooms() {
+    use crate::clip::{clip_polygons_to_tile, lon_lat_to_mercator01, tile_extent};
+
+    let strip = [
+        (-73.99906, 40.7740),
+        (-73.99894, 40.7740),
+        (-73.99894, 40.7760),
+        (-73.99906, 40.7760),
+    ]
+    .map(|(lon, lat)| lon_lat_to_mercator01(lon, lat));
+    let polygons = [poly(&strip, &[])];
+    let mut inspection = Vec::new();
+    for z in 8..=10 {
+        let n = f64::from(1_u32 << z);
+        let (tx, ty) = ((strip[0][0] * n) as u32, (strip[0][1] * n) as u32);
+        let faces = clip_polygons_to_tile(&polygons, z, tx, ty);
+        let lines = clip_chains_to_tile(&boundary_chains(&polygons), z, tx, ty);
+        assert_eq!(faces.len(), 1);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(faces[0].exterior.len(), 4);
+        let mut corners = Vec::new();
+        for [mx, my] in strip {
+            let [x, y] = mercator01_to_tile(mx, my, z, tx, ty);
+            let corner = (x.round() as i32, y.round() as i32);
+            assert!(faces[0].exterior.contains(&corner));
+            assert!(lines[0].contains(&corner));
+            let extent = f64::from(tile_extent(z));
+            corners.push([
+                (f64::from(tx) + x.round() / extent) / n,
+                (f64::from(ty) + y.round() / extent) / n,
+            ]);
+        }
+        if z == 8 {
+            inspection = corners;
+        } else {
+            for (a, b) in corners.iter().zip(&inspection) {
+                assert!((a[0] - b[0]).abs() < 1e-12 && (a[1] - b[1]).abs() < 1e-12);
+            }
+        }
     }
 }
