@@ -148,25 +148,11 @@ pub fn compile_comms_from_csv_zip<R: Read + Seek>(
 
         let role = classify_freq_role(&fac_type, freq_use);
         let callsign = pick_callsign(
-            role,
-            comm_call,
-            apch_call,
-            &fac_name,
-            freq_use,
-            &serviced,
-            &fac,
-            &awos_info,
+            role, comm_call, apch_call, &fac_name, freq_use, &serviced, &fac, &awos_info,
         );
         let sector = pick_sector(&raw_sector, freq_use, role, &serviced, &fac, &atis_info);
         let hours = pick_hours(role, &raw_hours, &serviced, &fac, &atis_info);
-        let remark = enrich_remark(
-            role,
-            &raw_remark,
-            &serviced,
-            &fac,
-            &awos_info,
-            &atis_info,
-        );
+        let remark = enrich_remark(role, &raw_remark, &serviced, &fac, &awos_info, &atis_info);
 
         let rec = CommFrequencyRecord {
             role,
@@ -837,22 +823,37 @@ ANGELS CAMP,ANGELS CAMP RCAG,RCAG,ZOA,24,,38.07,-120.54,OAKLAND CENTER,,126.85,L
         assert_eq!(ewr[1].freq_mhz_string(), "118.30");
 
         let cdw = comms.airport_frequencies("KCDW");
-        let atis = cdw.iter().find(|r| r.role == CommFrequencyRole::Atis).unwrap();
+        let atis = cdw
+            .iter()
+            .find(|r| r.role == CommFrequencyRole::Atis)
+            .unwrap();
         assert_eq!(atis.hours, "24");
         assert!(atis.remark.contains("631-594-4523"));
-        let asos = cdw.iter().find(|r| r.role == CommFrequencyRole::Awos).unwrap();
+        let asos = cdw
+            .iter()
+            .find(|r| r.role == CommFrequencyRole::Awos)
+            .unwrap();
         assert_eq!(asos.callsign, "ASOS");
         assert!(asos.remark.contains("631-594-4523"));
-        let clnc = cdw.iter().find(|r| r.role == CommFrequencyRole::Clearance).unwrap();
+        let clnc = cdw
+            .iter()
+            .find(|r| r.role == CommFrequencyRole::Clearance)
+            .unwrap();
         assert_eq!(clnc.freq_mhz_string(), "121.10");
         assert_eq!(clnc.callsign, "CALDWELL");
         assert!(clnc.remark.contains("800-645-3206"));
         assert!(clnc.remark.contains("Newark Approach (when ATCT closed)"));
-        let apch = cdw.iter().find(|r| r.role == CommFrequencyRole::Approach).unwrap();
+        let apch = cdw
+            .iter()
+            .find(|r| r.role == CommFrequencyRole::Approach)
+            .unwrap();
         assert_eq!(apch.sector, "JAIKE STAR");
 
         let n51 = comms.airport_frequencies("N51");
-        let n51_cd = n51.iter().find(|r| r.role == CommFrequencyRole::Clearance).unwrap();
+        let n51_cd = n51
+            .iter()
+            .find(|r| r.role == CommFrequencyRole::Clearance)
+            .unwrap();
         assert_eq!(n51_cd.freq_khz, 0);
         assert_eq!(n51_cd.freq_mhz_string(), "");
         assert_eq!(n51_cd.callsign, "Newark Approach");

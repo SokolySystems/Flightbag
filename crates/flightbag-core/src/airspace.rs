@@ -200,6 +200,9 @@ pub struct VerticalLimit {
     pub datum: AltitudeDatum,
     /// Altitude value in feet (`0` for [`AltitudeDatum::Surface`], `fl * 100` for flight levels).
     pub value_ft: i32,
+    /// When `true`, boundary is exclusive (`ABV` / `ANI` for floors rendered as `+XX`,
+    /// or `BLW` / `TNI` / `TBNI` for ceilings rendered as `-XX`).
+    pub exclusive: bool,
 }
 
 impl VerticalLimit {
@@ -207,6 +210,7 @@ impl VerticalLimit {
     pub const SURFACE: Self = Self {
         datum: AltitudeDatum::Surface,
         value_ft: 0,
+        exclusive: false,
     };
 
     /// Constructs a limit in feet above ground level (`AGL`).
@@ -217,6 +221,7 @@ impl VerticalLimit {
             Self {
                 datum: AltitudeDatum::Agl,
                 value_ft: feet,
+                exclusive: false,
             }
         }
     }
@@ -226,6 +231,7 @@ impl VerticalLimit {
         Self {
             datum: AltitudeDatum::Msl,
             value_ft: feet,
+            exclusive: false,
         }
     }
 
@@ -234,6 +240,7 @@ impl VerticalLimit {
         Self {
             datum: AltitudeDatum::FlightLevel,
             value_ft: (fl as i32) * 100,
+            exclusive: false,
         }
     }
 
@@ -242,7 +249,15 @@ impl VerticalLimit {
         Self {
             datum: AltitudeDatum::Unlimited,
             value_ft: nominal_cap_ft,
+            exclusive: false,
         }
+    }
+
+    /// Returns this limit with explicit boundary exclusivity (`ANI`/`ABV` floor or `TNI`/`BLW` ceiling).
+    #[must_use]
+    pub const fn with_exclusive(mut self, exclusive: bool) -> Self {
+        self.exclusive = exclusive;
+        self
     }
 
     /// Geometric height/altitude in SI metres (`value_ft * 0.3048`).

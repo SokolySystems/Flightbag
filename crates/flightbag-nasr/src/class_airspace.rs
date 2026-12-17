@@ -86,6 +86,7 @@ pub fn compile_class_airspace<R: Read + Seek>(
             attr_str(&attrs, "LOWER_VAL"),
             attr_str(&attrs, "LOWER_UOM"),
             attr_str(&attrs, "LOWER_CODE"),
+            attr_str(&attrs, "LOWER_DESC"),
         );
         let upper = parse_upper_limit(
             local_type,
@@ -472,13 +473,13 @@ fn subtract_3d_precedence(
     }
     if c_low > s_low {
         let mut below = subject.clone();
-        below.upper = cutter.lower;
+        below.upper = cutter.lower.with_exclusive(!cutter.lower.exclusive);
         below.polygons = inside.clone();
         pieces.push(below);
     }
     if c_high < s_high {
         let mut above = subject;
-        above.lower = cutter.upper;
+        above.lower = cutter.upper.with_exclusive(!cutter.upper.exclusive);
         above.polygons = inside;
         pieces.push(above);
     }
@@ -508,19 +509,26 @@ fn classify_row(
     }
 }
 
-fn parse_lower_limit(val_raw: &str, uom_raw: &str, code_raw: &str) -> VerticalLimit {
+fn parse_lower_limit(
+    val_raw: &str,
+    uom_raw: &str,
+    code_raw: &str,
+    desc_raw: &str,
+) -> VerticalLimit {
+    let exclusive = desc_raw.eq_ignore_ascii_case("ANI") || desc_raw.eq_ignore_ascii_case("ABV");
     if val_raw.eq_ignore_ascii_case("GND") || val_raw.eq_ignore_ascii_case("SFC") {
-        return VerticalLimit::SURFACE;
+        return VerticalLimit::SURFACE.with_exclusive(exclusive);
     }
     let parsed_ft = parse_altitude_number(val_raw).unwrap_or(0);
-    if code_raw.eq_ignore_ascii_case("SFC") || code_raw.eq_ignore_ascii_case("AGL") {
+    let base = if code_raw.eq_ignore_ascii_case("SFC") || code_raw.eq_ignore_ascii_case("AGL") {
         VerticalLimit::agl_ft(parsed_ft)
     } else if uom_raw.eq_ignore_ascii_case("FL") || code_raw.eq_ignore_ascii_case("STD") {
         let fl = u16::try_from(parsed_ft.max(0)).unwrap_or(180);
         VerticalLimit::flight_level(fl)
     } else {
         VerticalLimit::msl_ft(parsed_ft.max(0))
-    }
+    };
+    base.with_exclusive(exclusive)
 }
 
 fn parse_upper_limit(
@@ -531,6 +539,9 @@ fn parse_upper_limit(
     code_raw: &str,
     desc_raw: &str,
 ) -> VerticalLimit {
+    let exclusive = desc_raw.eq_ignore_ascii_case("TNI")
+        || desc_raw.eq_ignore_ascii_case("TBNI")
+        || desc_raw.eq_ignore_ascii_case("BLW");
     if val_raw == "-9998" || desc_raw == "AA" {
         if matches!(
             local_type,
@@ -550,14 +561,15 @@ fn parse_upper_limit(
         return VerticalLimit::unlimited(60_000);
     }
     let parsed_ft = parse_altitude_number(val_raw).unwrap_or(18_000);
-    if code_raw.eq_ignore_ascii_case("SFC") || code_raw.eq_ignore_ascii_case("AGL") {
+    let base = if code_raw.eq_ignore_ascii_case("SFC") || code_raw.eq_ignore_ascii_case("AGL") {
         VerticalLimit::agl_ft(parsed_ft)
     } else if uom_raw.eq_ignore_ascii_case("FL") || code_raw.eq_ignore_ascii_case("STD") {
         let fl = u16::try_from(parsed_ft.max(0)).unwrap_or(180);
         VerticalLimit::flight_level(fl)
     } else {
         VerticalLimit::msl_ft(parsed_ft.max(0))
-    }
+    };
+    base.with_exclusive(exclusive)
 }
 
 fn parse_altitude_number(raw: &str) -> Option<i32> {
@@ -921,10 +933,28 @@ mod tests {
             .filter(|s| s.ident == "BFI")
             .map(|s| s.upper.value_ft)
             .collect();
-        // BFI under AREA A disappeared; BFI under AREA B clipped to 1100; BFI east of AREA B stayed 2500.
+        // BFI under AREA A disappeared; BFI under AREA B clipped to 1100 (exclusive [-11]); BFI east of AREA B stayed 2500.
         assert_eq!(bfi_ceilings.len(), 2);
         assert!(bfi_ceilings.contains(&1_100));
         assert!(bfi_ceilings.contains(&2_500));
+        let clipped_bfi = resolved
+            .iter()
+            .find(|s| s.ident == "BFI" && s.upper.value_ft == 1_100);
+        assert!(clipped_bfi.is_some_and(|s| s.upper.exclusive));
+
+        let ani_floor = parse_lower_limit("500", "FT", "MSL", "ANI");
+        assert!(ani_floor.exclusive);
+        assert_eq!(ani_floor.value_ft, 500);
+        let tni_ceil = parse_upper_limit(
+            ControlledLocalType::ClassD,
+            VerticalLimit::SURFACE,
+            "3000",
+            "FT",
+            "MSL",
+            "TNI",
+        );
+        assert!(tni_ceil.exclusive);
+        assert_eq!(tni_ceil.value_ft, 3_000);
         // Duplicate TIW E2 vanished completely; TIW E4 retained only its approach tab outside TIW D.
         assert!(
             !resolved
