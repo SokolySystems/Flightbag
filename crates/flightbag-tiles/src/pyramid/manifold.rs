@@ -35,7 +35,7 @@ pub(super) fn build_manifold_groups(volumes: &[AirspaceVolume]) -> Vec<Vec<&Airs
                 AirspaceClassification::Controlled {
                     class: ControlledAirspaceClass::ClassD,
                     ..
-                }
+                } | AirspaceClassification::SpecialUse(_)
             )
             .then_some(vol.upper);
             keyed_groups
@@ -118,7 +118,12 @@ pub(super) fn can_manifold_slice(group: &[&AirspaceVolume]) -> bool {
     };
     let common_valid = group.iter().all(|vol| {
         let top = display_ceiling(vol);
+        // A terrain-dependent bound can cross its neighbours within a tile.
         zoom_eligibility(vol) == Some(first_zoom)
+            && vol.lower.minimum_agl_ft.is_none()
+            && vol.upper.minimum_agl_ft.is_none()
+            && vol.lower.narrative_datum.is_none()
+            && vol.upper.narrative_datum.is_none()
             && is_msl_like(top.datum)
             && top.value_ft > vol.lower.value_ft
     });

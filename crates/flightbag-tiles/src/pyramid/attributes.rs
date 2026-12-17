@@ -100,6 +100,37 @@ fn vertical_attributes(prim: &PreparedPrimitive<'_>) -> Vec<(String, AttributeVa
     ]
 }
 
+fn supplementary_limits(prim: &PreparedPrimitive<'_>, attrs: &mut Vec<(String, AttributeValue)>) {
+    let mut notes = Vec::new();
+    for (role, limit) in [("lower", prim.lower), ("upper", prim.sector_upper)] {
+        if let Some(clearance) = limit.minimum_agl_ft {
+            if limit.datum == AltitudeDatum::Agl {
+                notes.push(format!("NASR lists a conditional {role} limit of {clearance} ft AGL. Check applicable NOTAMs."));
+            } else {
+                attrs.push((
+                    format!("{role}_min_agl_ft"),
+                    AttributeValue::Int(i64::from(clearance)),
+                ));
+            }
+        }
+        if let Some(datum) = limit.narrative_datum {
+            let value = if datum == AltitudeDatum::FlightLevel {
+                format!("FL{}", limit.value_ft / 100)
+            } else {
+                format!("{} ft {}", limit.value_ft, datum.tag().to_ascii_uppercase())
+            };
+            let reference = limit.datum.tag().to_ascii_uppercase();
+            let message = format!(
+                "NASR {role} limit conflict. The AIXM field uses {reference}. The FAA description states {value}."
+            );
+            notes.push(message);
+        }
+    }
+    if !notes.is_empty() {
+        attrs.push(("notes".into(), AttributeValue::String(notes.join(" "))));
+    }
+}
+
 pub(super) fn build_poly_attributes(
     prim: &PreparedPrimitive<'_>,
     comms: Option<&flightbag_core::CommIndex>,
@@ -133,6 +164,7 @@ pub(super) fn build_poly_attributes(
         ("name".to_owned(), AttributeValue::String(vol.name.clone())),
     ];
     attrs.extend(vertical_attributes(prim));
+    supplementary_limits(prim, &mut attrs);
     if let Some(desc) = prim.sector_upper.source.descriptor() {
         attrs.push((
             "sector_upper_descriptor".into(),

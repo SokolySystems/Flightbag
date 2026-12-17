@@ -227,6 +227,11 @@ pub struct VerticalLimit {
     pub exclusive: bool,
     /// Distinguishes a chart step from a defined altitude.
     pub source: LimitSource,
+    /// AIXM secondary terrain limit in feet. With MSL use the higher plane.
+    /// With an AGL floor this records a conditional alternate, separate from normal use.
+    pub minimum_agl_ft: Option<i32>,
+    /// A different reference for this boundary in the FAA descriptive text.
+    pub narrative_datum: Option<AltitudeDatum>,
 }
 
 impl VerticalLimit {
@@ -236,6 +241,8 @@ impl VerticalLimit {
         value_ft: 0,
         exclusive: false,
         source: LimitSource::Defined,
+        minimum_agl_ft: None,
+        narrative_datum: None,
     };
 
     /// Constructs a limit in feet above ground level (`AGL`).
@@ -248,6 +255,8 @@ impl VerticalLimit {
                 value_ft: feet,
                 exclusive: false,
                 source: LimitSource::Defined,
+                minimum_agl_ft: None,
+                narrative_datum: None,
             }
         }
     }
@@ -259,6 +268,8 @@ impl VerticalLimit {
             value_ft: feet,
             exclusive: false,
             source: LimitSource::Defined,
+            minimum_agl_ft: None,
+            narrative_datum: None,
         }
     }
 
@@ -269,6 +280,8 @@ impl VerticalLimit {
             value_ft: (fl as i32) * 100,
             exclusive: false,
             source: LimitSource::Defined,
+            minimum_agl_ft: None,
+            narrative_datum: None,
         }
     }
 
@@ -279,6 +292,8 @@ impl VerticalLimit {
             value_ft: nominal_cap_ft,
             exclusive: false,
             source: LimitSource::Defined,
+            minimum_agl_ft: None,
+            narrative_datum: None,
         }
     }
 

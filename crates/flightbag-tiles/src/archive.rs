@@ -258,6 +258,60 @@ pub fn write_sha256_sidecar(path: &Path, sha256_hex: &str) -> Result<PathBuf, Ar
     Ok(sidecar_path)
 }
 
+fn airspace_fields(boundary: bool) -> serde_json::Value {
+    let mut fields = serde_json::Map::new();
+    for key in [
+        "airspace_key",
+        "category",
+        "class",
+        "local_type",
+        "part",
+        "ident",
+        "name",
+        "sector",
+        "source_lower_datum",
+        "source_upper_datum",
+        "sector_upper_datum",
+        "sector_upper_descriptor",
+        "notes",
+        "lower_datum",
+        "upper_datum",
+        "display_upper_datum",
+        "datum_mode",
+        "hours",
+        "agency",
+        "freqs",
+    ] {
+        fields.insert(key.into(), serde_json::json!("String"));
+    }
+    for key in [
+        "lower_m",
+        "upper_m",
+        "display_upper_m",
+        "lower_ft",
+        "upper_ft",
+        "sector_upper_ft",
+        "lower_min_agl_ft",
+        "upper_min_agl_ft",
+    ] {
+        fields.insert(key.into(), serde_json::json!("Number"));
+    }
+    for key in [
+        "lower_exclusive",
+        "upper_exclusive",
+        "floating_floor",
+        "is_enroute_blanket",
+    ] {
+        fields.insert(key.into(), serde_json::json!("Boolean"));
+    }
+    if boundary {
+        fields.insert("boundary_role".into(), serde_json::json!("String"));
+        fields.insert("rim_m".into(), serde_json::json!("Number"));
+        fields.insert("rim_datum".into(), serde_json::json!("String"));
+    }
+    serde_json::Value::Object(fields)
+}
+
 fn tilejson_metadata(cycle_date: &str, airac_code: &str) -> serde_json::Value {
     serde_json::json!({
         "name": format!("Flightbag US NASR 3D Airspace ({cycle_date} / AIRAC {airac_code} — Experimental Prototype, Not for Navigation or Flight)"),
@@ -270,63 +324,14 @@ fn tilejson_metadata(cycle_date: &str, airac_code: &str) -> serde_json::Value {
                 "description": "3D volumetric airspace manifold primitives (walls, floor terraces, roof caps, and full volumes)",
                 "minzoom": MIN_ZOOM,
                 "maxzoom": MAX_ZOOM,
-                "fields": {
-                    "airspace_key": "String",
-                    "category": "String",
-                    "class": "String",
-                    "local_type": "String",
-                    "part": "String",
-                    "ident": "String",
-                    "name": "String",
-                    "sector": "String",
-                    "lower_m": "Number",
-                    "upper_m": "Number",
-                    "display_upper_m": "Number",
-                    "lower_ft": "Number",
-                    "upper_ft": "Number",
-                    "sector_upper_ft": "Number",
-                    "lower_exclusive": "Boolean",
-                    "upper_exclusive": "Boolean",
-                    "source_lower_datum": "String",
-                    "source_upper_datum": "String",
-                    "sector_upper_datum": "String",
-                    "sector_upper_descriptor": "String",
-                    "lower_datum": "String",
-                    "upper_datum": "String",
-                    "display_upper_datum": "String",
-                    "datum_mode": "String",
-                    "floating_floor": "Boolean",
-                    "is_enroute_blanket": "Boolean",
-                    "hours": "String",
-                    "agency": "String"
-                }
+                "fields": airspace_fields(false)
             },
             {
                 "id": "airspace_boundary",
                 "description": "3D airspace boundary polylines for surface-contact rims, elevated floor steps, and outer ceiling rims",
                 "minzoom": MIN_ZOOM,
                 "maxzoom": MAX_ZOOM,
-                "fields": {
-                    "airspace_key": "String",
-                    "category": "String",
-                    "class": "String",
-                    "local_type": "String",
-                    "ident": "String",
-                    "boundary_role": "String",
-                    "rim_m": "Number",
-                    "rim_datum": "String",
-                    "lower_m": "Number",
-                    "upper_m": "Number",
-                    "display_upper_m": "Number",
-                    "source_lower_datum": "String",
-                    "source_upper_datum": "String",
-                    "sector_upper_datum": "String",
-                    "sector_upper_descriptor": "String",
-                    "lower_datum": "String",
-                    "display_upper_datum": "String",
-                    "floating_floor": "Boolean",
-                    "is_enroute_blanket": "Boolean"
-                }
+                "fields": airspace_fields(true)
             }
         ]
     })

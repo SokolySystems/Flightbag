@@ -320,3 +320,81 @@ fn adjacent_surface_sectors_keep_their_own_identity_and_top() {
     labels.sort_unstable();
     assert_eq!(labels, vec![("ABC", 3200), ("ABC", 5000), ("XYZ", 5000)]);
 }
+
+#[test]
+fn both_references_survive_when_adjoining_sua_components_have_the_same_numeric_ceiling() {
+    let main = AirspaceVolume {
+        airspace_key: "R-2301W".into(),
+        ident: "R-2301W".into(),
+        name: "AJO WEST".into(),
+        sector: None,
+        classification: AirspaceClassification::SpecialUse(SuaKind::Restricted),
+        lower: VerticalLimit::SURFACE,
+        upper: VerticalLimit::flight_level(800),
+        hours_of_use: None,
+        controlling_agency: None,
+        polygons: rect_poly(-114., 32., -113.8, 32.1),
+    };
+    let local = AirspaceVolume {
+        lower: VerticalLimit::msl_ft(3000),
+        upper: VerticalLimit::msl_ft(80000),
+        polygons: rect_poly(-114.2, 32., -114., 32.1),
+        ..main.clone()
+    };
+    let volumes = [main, local];
+    let prims = prepare_primitives(&volumes);
+    assert_eq!(prims.len(), 2);
+    for v in &volumes {
+        assert!(
+            prims
+                .iter()
+                .any(|p| p.lower == v.lower && p.upper == v.upper && p.sector_upper == v.upper)
+        );
+    }
+}
+
+#[test]
+fn terrain_constraints_and_datum_conflicts_reach_both_rims() {
+    let mut upper = VerticalLimit::msl_ft(11_000);
+    upper.minimum_agl_ft = Some(3_000);
+    let mut lower = VerticalLimit::msl_ft(1_200);
+    lower.minimum_agl_ft = Some(500);
+    lower.narrative_datum = Some(AltitudeDatum::Agl);
+    let mut volumes = [AirspaceVolume {
+        airspace_key: "R".into(),
+        ident: "R".into(),
+        name: "Test".into(),
+        sector: None,
+        classification: AirspaceClassification::SpecialUse(SuaKind::Restricted),
+        lower,
+        upper,
+        hours_of_use: None,
+        controlling_agency: None,
+        polygons: rect_poly(-118.40, 35.20, -117.80, 35.70),
+    }];
+    let primitives = prepare_primitives(&volumes);
+    assert_eq!(primitives.len(), 1);
+    let prim = &primitives[0];
+    let attrs = build_poly_attributes(prim, None);
+    let mut lines = Vec::new();
+    emit_boundary_features(prim, &attrs, vec![vec![(0, 0), (1, 1)]], &mut lines);
+    assert_eq!(lines.len(), 2);
+    for properties in std::iter::once(&attrs).chain(lines.iter().map(|l| &l.attributes)) {
+        assert!(properties.contains(&("upper_min_agl_ft".into(), AttributeValue::Int(3000))));
+        assert!(properties.contains(&("lower_min_agl_ft".into(), AttributeValue::Int(500))));
+        assert!(properties.iter().any(|(key, value)| {
+            key == "notes"
+                && matches!(value, AttributeValue::String(s) if s.contains("1200 ft AGL"))
+        }));
+    }
+
+    let mut floor = VerticalLimit::agl_ft(1000);
+    floor.minimum_agl_ft = Some(200);
+    volumes[0].lower = floor;
+    let conditional = prepare_primitives(&volumes);
+    assert_eq!(conditional[0].lower.value_ft, 1000);
+    let attrs = build_poly_attributes(&conditional[0], None);
+    assert!(!attrs.iter().any(|(k, _)| k == "lower_min_agl_ft"));
+    assert!(attrs.iter().any(|(k, v)| k == "notes"
+        && matches!(v, AttributeValue::String(note) if note.contains("200 ft AGL"))));
+}
