@@ -32,8 +32,8 @@ fn vector_archive_bytes_are_pinned() {
     assert_eq!(
         (size, sha256.as_str()),
         (
-            20919,
-            "a4c90093d40581edbedea55913dd6e8b5be4ba13ec969b833bb905ab57017bb1"
+            20935,
+            "ef64c0d11048f0208994aa5fbb289cf1305177f41e538092287f28c82150dbdc"
         )
     );
 }

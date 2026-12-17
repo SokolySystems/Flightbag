@@ -9,7 +9,8 @@ use flightbag_core::{
 };
 use flightbag_nasr::GeoBbox;
 use flightbag_nasr::boolean2d::{
-    close_micro_gaps, polygons_bbox, prune_thin_slivers, subtract_polygons, union_polygons,
+    close_micro_gaps, intersect_polygons, polygons_bbox, prune_thin_slivers, subtract_polygons,
+    union_polygons,
 };
 
 use crate::clip::{
@@ -64,6 +65,9 @@ struct PreparedPrimitive<'a> {
     part: ManifoldPart,
     lower_ft: i32,
     upper_ft: i32,
+    sector_upper_ft: i32,
+    lower_exclusive: bool,
+    upper_exclusive: bool,
     lower_m: f64,
     upper_m: f64,
     display_upper_m: f64,
@@ -274,6 +278,9 @@ fn prepare_primitives(volumes: &[AirspaceVolume]) -> Vec<PreparedPrimitive<'_>> 
                         part: ManifoldPart::Full,
                         lower_ft: vol.lower.value_ft,
                         upper_ft: vol.upper.value_ft,
+                        sector_upper_ft: vol.upper.value_ft,
+                        lower_exclusive: vol.lower.exclusive,
+                        upper_exclusive: vol.upper.exclusive,
                         lower_m: vol.lower.metres(),
                         upper_m: vol.upper.metres(),
                         display_upper_m,
@@ -402,6 +409,9 @@ struct PrimitiveSpec<'a> {
     part: ManifoldPart,
     lower_ft: i32,
     upper_ft: i32,
+    sector_upper_ft: i32,
+    lower_exclusive: bool,
+    upper_exclusive: bool,
     lower_m: f64,
     upper_m: f64,
     display_upper_m: f64,
@@ -440,6 +450,9 @@ fn push_projected_primitive<'a>(
         part: spec.part,
         lower_ft: spec.lower_ft,
         upper_ft: spec.upper_ft,
+        sector_upper_ft: spec.sector_upper_ft,
+        lower_exclusive: spec.lower_exclusive,
+        upper_exclusive: spec.upper_exclusive,
         lower_m: spec.lower_m,
         upper_m: spec.upper_m,
         display_upper_m: spec.display_upper_m,
@@ -636,6 +649,13 @@ fn slice_manifold_group<'a>(
         };
         let legal_upper_m = f64::from(legal_upper_ft) * METRES_PER_FOOT;
 
+        let wall_sector_meta = group
+            .iter()
+            .find(|v| v.lower.value_ft == z_low)
+            .map_or((legal_upper_ft, false, false), |v| {
+                (v.upper.value_ft, v.lower.exclusive, v.upper.exclusive)
+            });
+
         // 1. Exterior vertical walls across [z_low, z_high] (plus ground-contact rim for SFC core).
         push_projected_primitive(
             out,
@@ -650,6 +670,9 @@ fn slice_manifold_group<'a>(
                 },
                 lower_ft: z_low,
                 upper_ft: legal_upper_ft,
+                sector_upper_ft: wall_sector_meta.0,
+                lower_exclusive: wall_sector_meta.1,
+                upper_exclusive: wall_sector_meta.2,
                 lower_m,
                 upper_m: legal_upper_m,
                 display_upper_m,
@@ -678,27 +701,63 @@ fn slice_manifold_group<'a>(
                 }
             };
             if !floor_terrace.is_empty() {
-                push_projected_primitive(
-                    out,
-                    next_id,
-                    PrimitiveSpec {
-                        template: rep,
-                        include_sector: false,
-                        min_zoom,
-                        is_enroute_blanket,
-                        part: ManifoldPart::Floor,
-                        lower_ft: z_low,
-                        upper_ft: legal_upper_ft,
-                        lower_m,
-                        upper_m: legal_upper_m,
-                        display_upper_m,
-                        lower_datum,
-                        upper_datum: "msl",
-                        display_upper_datum: "msl",
-                        outer_perimeter_filter: None,
-                    },
-                    &floor_terrace,
-                );
+                let mut floor_buckets: BTreeMap<(i32, bool, bool), Vec<&AirspaceVolume>> =
+                    BTreeMap::new();
+                for &vol in group {
+                    if vol.lower.value_ft == z_low {
+                        floor_buckets
+                            .entry((vol.upper.value_ft, vol.lower.exclusive, vol.upper.exclusive))
+                            .or_default()
+                            .push(vol);
+                    }
+                }
+                if floor_buckets.is_empty() {
+                    floor_buckets.insert((legal_upper_ft, false, false), Vec::new());
+                }
+                let single_bucket = floor_buckets.len() == 1;
+                for ((sec_upper_ft, low_excl, up_excl), bucket_vols) in floor_buckets {
+                    let polys = if single_bucket {
+                        floor_terrace.clone()
+                    } else {
+                        let mut bucket_union: Vec<AirspacePolygon> = Vec::new();
+                        for vol in bucket_vols {
+                            bucket_union = union_polygons(&bucket_union, &vol.polygons);
+                        }
+                        let clipped = intersect_polygons(&floor_terrace, &bucket_union);
+                        if close_sector_gaps {
+                            prune_thin_slivers(&clipped, SECTOR_GAP_CLOSE_DEG)
+                        } else {
+                            clipped
+                        }
+                    };
+                    if polys.is_empty() {
+                        continue;
+                    }
+                    push_projected_primitive(
+                        out,
+                        next_id,
+                        PrimitiveSpec {
+                            template: rep,
+                            include_sector: false,
+                            min_zoom,
+                            is_enroute_blanket,
+                            part: ManifoldPart::Floor,
+                            lower_ft: z_low,
+                            upper_ft: legal_upper_ft,
+                            sector_upper_ft: sec_upper_ft,
+                            lower_exclusive: low_excl,
+                            upper_exclusive: up_excl,
+                            lower_m,
+                            upper_m: legal_upper_m,
+                            display_upper_m,
+                            lower_datum,
+                            upper_datum: "msl",
+                            display_upper_datum: "msl",
+                            outer_perimeter_filter: None,
+                        },
+                        &polys,
+                    );
+                }
             }
         }
 
@@ -715,6 +774,12 @@ fn slice_manifold_group<'a>(
             }
         };
         if !roof_cap.is_empty() {
+            let mut roof_top_matches = group
+                .iter()
+                .filter(|v| compute_display_ceiling(v).2 == z_high)
+                .peekable();
+            let roof_upper_exclusive =
+                roof_top_matches.peek().is_some() && roof_top_matches.all(|v| v.upper.exclusive);
             push_projected_primitive(
                 out,
                 next_id,
@@ -726,6 +791,9 @@ fn slice_manifold_group<'a>(
                     part: ManifoldPart::Roof,
                     lower_ft: z_low,
                     upper_ft: legal_upper_ft,
+                    sector_upper_ft: legal_upper_ft,
+                    lower_exclusive: false,
+                    upper_exclusive: roof_upper_exclusive,
                     lower_m,
                     upper_m: legal_upper_m,
                     display_upper_m,
@@ -885,6 +953,18 @@ fn build_poly_attributes(
         (
             "upper_ft".to_owned(),
             AttributeValue::Int(i64::from(prim.upper_ft)),
+        ),
+        (
+            "sector_upper_ft".to_owned(),
+            AttributeValue::Int(i64::from(prim.sector_upper_ft)),
+        ),
+        (
+            "lower_exclusive".to_owned(),
+            AttributeValue::Bool(prim.lower_exclusive),
+        ),
+        (
+            "upper_exclusive".to_owned(),
+            AttributeValue::Bool(prim.upper_exclusive),
         ),
         (
             "lower_datum".to_owned(),
@@ -1061,6 +1141,60 @@ mod tests {
             .collect();
         assert_eq!(sfc_walls.len(), 1);
         assert!(sfc_walls.first().is_some_and(|w| w.lower_ft == 0));
+    }
+
+    #[test]
+    fn preserves_ani_lower_exclusive_and_sector_ceiling_on_ny_class_b() {
+        let core = AirspaceVolume {
+            airspace_key: "JFK B".into(),
+            ident: "JFK".into(),
+            name: "NEW YORK CLASS B".into(),
+            sector: Some("AREA A".into()),
+            classification: AirspaceClassification::Controlled {
+                class: ControlledAirspaceClass::ClassB,
+                local_type: ControlledLocalType::ClassB,
+            },
+            lower: VerticalLimit::SURFACE,
+            upper: VerticalLimit::msl_ft(7_000),
+            hours_of_use: None,
+            controlling_agency: None,
+            polygons: rect_poly(-74.05, 40.60, -73.95, 40.70),
+        };
+        let shelf_ani_05 = AirspaceVolume {
+            sector: Some("AREA B".into()),
+            lower: VerticalLimit::msl_ft(500).with_exclusive(true),
+            polygons: subtract_polygons(&rect_poly(-74.10, 40.55, -73.95, 40.75), &core.polygons),
+            ..core.clone()
+        };
+        let shelf_15 = AirspaceVolume {
+            sector: Some("AREA E".into()),
+            lower: VerticalLimit::msl_ft(1_500),
+            polygons: rect_poly(-73.95, 40.55, -73.85, 40.75),
+            ..core.clone()
+        };
+
+        let vols = [core, shelf_ani_05, shelf_15];
+        let prims = prepare_primitives(&vols);
+        let walls_0 = prims
+            .iter()
+            .find(|p| matches!(p.part, ManifoldPart::Walls { .. }) && p.lower_ft == 0);
+        assert!(walls_0.is_some_and(|w| {
+            w.sector_upper_ft == 7_000 && !w.lower_exclusive && !w.upper_exclusive
+        }));
+
+        let floor_05 = prims
+            .iter()
+            .find(|p| p.part == ManifoldPart::Floor && p.lower_ft == 500);
+        assert!(floor_05.is_some_and(|f| {
+            f.sector_upper_ft == 7_000 && f.lower_exclusive && !f.upper_exclusive
+        }));
+
+        let floor_15 = prims
+            .iter()
+            .find(|p| p.part == ManifoldPart::Floor && p.lower_ft == 1_500);
+        assert!(floor_15.is_some_and(|f| {
+            f.sector_upper_ft == 7_000 && !f.lower_exclusive && !f.upper_exclusive
+        }));
     }
 
     #[test]
