@@ -1,0 +1,16 @@
+# Pinned FAA Order JO 7360.1 baseline and active supplemental Notices (Public Domain).
+# Checked weekly by `.github/workflows/jo7360-aircraft.yml` via `scripts/check-jo7360-updates.py`.
+
+[order]
+edition = "JO 7360.1K"
+document_id = 1043797
+effective_date = "2025-06-12"
+pdf_url = "https://www.faa.gov/documentLibrary/media/Order/FAA_Order_JO_7360.1K_Aircraft_Type_Designators.pdf"
+sha256 = "64a709bf8863e177c3daffade253aa6362519186ba807943165f68490ee0c8fe"
+
+[[notices]]
+number = "JO 7360.7"
+document_id = 1044340
+effective_date = "2025-10-14"
+pdf_url = "https://www.faa.gov/documentLibrary/media/Notice/GENOT_N_JO_7360.7_Change_to_FAA_Order_JO_7360.1_Aircraft_Type_Designators.pdf"
+sha256 = "bc659054b08e5b1d9fa63d8e4e78d925fdff1b380ef613ecbe6c0777429746e3"

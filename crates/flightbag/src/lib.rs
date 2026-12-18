@@ -10,6 +10,8 @@
 
 #![no_std]
 
+#[cfg(feature = "aircraft")]
+pub use flightbag_aircraft as aircraft;
 pub use flightbag_core as core;
 pub use flightbag_core::{
     AIRAC_CYCLE_SECONDS, AerodromeTier, AiracCycle, AirportDatabase, AirportFrequency, AirportIds,

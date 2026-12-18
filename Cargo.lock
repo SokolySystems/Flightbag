@@ -255,8 +255,13 @@ dependencies = [
 name = "flightbag"
 version = "0.1.0"
 dependencies = [
+ "flightbag-aircraft",
  "flightbag-core",
 ]
+
+[[package]]
+name = "flightbag-aircraft"
+version = "0.1.0"
 
 [[package]]
 name = "flightbag-airports"

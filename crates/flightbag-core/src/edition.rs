@@ -18,6 +18,8 @@ pub enum AuthoritySource {
     FaaCifpArinc424,
     /// FAA digital Terminal Procedures Publication (`d-TPP` XML + GeoTIFF plates).
     FaaDtpp,
+    /// FAA Order JO 7360.1 Aircraft Type Designators and active GENOT/Notices (Public Domain).
+    FaaJo7360,
     /// FAA 56-day VFR Sectional Aeronautical Chart raster series (`z8..=12` Web Mercator / GeoTIFF).
     FaaVfrSectional,
     /// FAA 56-day VFR Terminal Area Chart (`TAC`) raster series (`z10..=12` Web Mercator / GeoTIFF).

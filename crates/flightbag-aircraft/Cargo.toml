@@ -1,0 +1,15 @@
+[package]
+name = "flightbag-aircraft"
+description = "Experimental prototype (not for navigation or flight): zero-dependency ACTYP01 FAA Order JO 7360.1 aircraft type designator catalog"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["std"]
+std = []
+
+[lints]
+workspace = true

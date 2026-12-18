@@ -1,0 +1,20 @@
+# Active FAA Order JO 7360.x Notice additions not yet incorporated into the baseline Order PDF.
+# When a new baseline Order edition incorporates an entry here, `scripts/build-aircraft-types.py`
+# prints a notice to retire that entry from this file.
+
+[[entries]]
+notice = "JO 7360.7"
+designator = "EL2"
+non_icao = true
+class = "Fixed-wing"
+engine_count = 8
+engine_type = "E"
+faa_weight = "S"
+icao_wtc = "Light"
+cwt = "I"
+srs = 0
+lahso = 0
+
+[[entries.models]]
+manufacturer_code = "ELECTRA"
+model = "EL-2"

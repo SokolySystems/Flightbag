@@ -1,3 +1,5 @@
 /target
-/data
+/data/*
+!/data/jo7360_sources.toml
+!/data/jo7360_notices.toml
 /dist

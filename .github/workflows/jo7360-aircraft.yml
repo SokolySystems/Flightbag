@@ -1,0 +1,85 @@
+name: Check FAA JO 7360.1 Aircraft Type Designators
+
+on:
+  schedule:
+    - cron: "17 12 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: "flightbag-jo7360-aircraft"
+  cancel-in-progress: false
+
+jobs:
+  check-jo7360:
+    name: Probe FAA JO 7360.1 & Notices
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install pdfplumber
+        run: |
+          python3 -m venv "$RUNNER_TEMP/jo7360-venv"
+          "$RUNNER_TEMP/jo7360-venv/bin/pip" install --quiet pdfplumber
+
+      - name: Check FAA pages for JO 7360.1 updates
+        id: probe
+        run: |
+          set +e
+          OUT="$(python3 scripts/check-jo7360-updates.py --write-updated-order)"
+          CODE=$?
+          set -e
+          echo "exit_code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "$OUT" | tee "$RUNNER_TEMP/jo7360_probe.json"
+          if [ "$CODE" -eq 2 ]; then
+            exit 2
+          fi
+
+      - name: Rebuild ACTYP01 pack and open PR on new baseline Order
+        if: steps.probe.outputs.exit_code == '10'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp crates/flightbag-aircraft/data/aircraft_types.bin "$RUNNER_TEMP/prev.bin"
+          "$RUNNER_TEMP/jo7360-venv/bin/python" scripts/build-aircraft-types.py \
+            --fetch \
+            --diff-against "$RUNNER_TEMP/prev.bin" > "$RUNNER_TEMP/diff.md"
+          cargo test --locked -p flightbag-core -p flightbag-aircraft
+          cargo clippy --locked -p flightbag-core -p flightbag-aircraft --all-targets -- -D warnings
+          EDITION="$(python3 -c 'import tomllib; print(tomllib.load(open("data/jo7360_sources.toml","rb"))["order"]["edition"])')"
+          BRANCH="chore/jo7360-${EDITION// /-}"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add data/jo7360_sources.toml data/jo7360_notices.toml crates/flightbag-aircraft/data/aircraft_types.bin
+          git commit -m "feat(aircraft): update ACTYP01 pack to $EDITION"
+          git push -u origin "$BRANCH"
+          gh pr create \
+            --title "feat(aircraft): update ACTYP01 pack to $EDITION" \
+            --body-file "$RUNNER_TEMP/diff.md"
+
+      - name: Open issue on new supplemental Notice
+        if: steps.probe.outputs.exit_code == '11'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          BODY="$RUNNER_TEMP/notice_issue.md"
+          {
+            echo "New FAA Order JO 7360.x supplemental Notice detected:"
+            echo ""
+            echo '```json'
+            cat "$RUNNER_TEMP/jo7360_probe.json"
+            echo '```'
+            echo ""
+            echo "Review the Notice PDF, add the entry to \`data/jo7360_sources.toml\` + \`data/jo7360_notices.toml\`, and rerun \`scripts/build-aircraft-types.py\`."
+          } > "$BODY"
+          gh issue create \
+            --title "FAA JO 7360.x supplemental Notice update detected" \
+            --body-file "$BODY"
