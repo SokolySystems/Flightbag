@@ -230,6 +230,54 @@ fn resolves_ga_and_transport_airframes_from_real_jo7360_data() {
         ("SOCATA", "TBM 700", "TBM7"),
         ("PILATUS", "PC-12/47E", "PC12"),
         ("VANS AIRCRAFT INC", "RV-10", "RV10"),
+        // Boeing airline customer codes, freighters, and MAX/787 variants
+        ("BOEING", "777-222", "B772"),
+        ("BOEING", "777-224", "B772"),
+        ("BOEING CO", "777-FS2", "B77L"),
+        ("BOEING", "737-824", "B738"),
+        ("BOEING", "737-832", "B738"),
+        ("BOEING", "737-7H4", "B737"),
+        ("BOEING", "737-8", "B38M"),
+        ("BOEING", "757-224", "B752"),
+        ("BOEING", "767-322", "B763"),
+        ("BOEING", "767-34AF", "B763"),
+        ("BOEING", "767-424ER", "B764"),
+        ("BOEING", "747-428F", "B744"),
+        ("BOEING", "707-138B", "B701"),
+        ("BOEING", "787-8", "B788"),
+        // Airbus engine/series codes, neo variants, and A220 / Helicopters
+        ("AIRBUS SAS", "A321-213", "A321"),
+        ("AIRBUS INDUSTRIE", "A321-231", "A321"),
+        ("AIRBUS INDUSTRIE", "A319-132", "A319"),
+        ("AIRBUS INDUSTRIE", "A320-232", "A320"),
+        ("AIRBUS", "A320-271N", "A20N"),
+        ("AIRBUS", "A321-271NX", "A21N"),
+        ("AIRBUS", "A330-323", "A333"),
+        ("AIRBUS SAS", "A350-941", "A359"),
+        ("AIRBUS", "A380-841", "A388"),
+        ("AIRBUS CANADA LP", "BD-500-1A10", "BCS1"),
+        ("AIRBUS CANADA LP", "BD-500-1A11", "BCS3"),
+        ("AIRBUS HELICOPTERS INC", "AS350B3", "AS50"),
+        ("EUROCOPTER DEUTSCHLAND GMBH", "EC 135 T2+", "EC35"),
+        // Bombardier / Canadair / De Havilland TCDS codes
+        ("BOMBARDIER INC", "CL-600-2B19", "CRJ2"),
+        ("BOMBARDIER INC", "CL-600-2C10", "CRJ7"),
+        ("BOMBARDIER INC", "CL-600-2D24", "CRJ9"),
+        ("BOMBARDIER INC", "BD-100-1A10", "CL30"),
+        ("BOMBARDIER INC", "BD-700-1A10", "GLEX"),
+        ("BOMBARDIER INC", "BD-700-1A11", "GL5T"),
+        ("BOMBARDIER INC", "DHC-8-402", "DH8D"),
+        // Gulfstream Roman numeral & marketing disambiguation
+        ("GULFSTREAM AEROSPACE CORP", "GVI (G650ER)", "GLF6"),
+        ("GULFSTREAM AEROSPACE", "GV-SP (G550)", "GLF5"),
+        ("GULFSTREAM AEROSPACE", "GIV-X (G450)", "GLF4"),
+        ("GULFSTREAM AEROSPACE", "GVII-G500", "GA5C"),
+        ("GULFSTREAM AEROSPACE", "GVII-G600", "GA6C"),
+        ("GULFSTREAM AEROSPACE CORP", "GVIII-G700", "GA7C"),
+        // General aviation sub-variants & designer surnames
+        ("PIPER", "PA-22-135", "PA22"),
+        ("AVIAT AIRCRAFT INC", "A-1C-180", "HUSK"),
+        ("SMITH", "AEROSTAR 601P", "AEST"),
     ];
     for (mfr, mdl, expected) in cases {
         let m = db
@@ -241,4 +289,17 @@ fn resolves_ga_and_transport_airframes_from_real_jo7360_data() {
             m.matched_manufacturer, m.matched_model
         );
     }
+
+    assert!(
+        db.resolve_manufacturer_model(Some("DJI"), Some("MAVIC PRO"))
+            .is_none()
+    );
+    assert!(
+        db.resolve_manufacturer_model(Some("CUSTOM BUILDER"), Some("MYPLANE-1"))
+            .is_none()
+    );
+    assert!(
+        db.resolve_manufacturer_model(Some("SMITH"), Some("NONEXISTENT-99"))
+            .is_none()
+    );
 }
