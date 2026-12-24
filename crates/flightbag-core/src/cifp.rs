@@ -13,7 +13,7 @@ pub enum CifpWaypointKind {
     Airport = 0,
     /// VHF omnidirectional range / VORTAC / DME (`D `).
     VhfNavaid = 1,
-    /// Non-directional beacon (`DB`).
+    /// Non-directional beacon, enroute (`DB`) or of an airport (`PN`).
     Ndb = 2,
     /// Enroute named RNAV/IFR waypoint (`EA`).
     EnrouteWaypoint = 3,

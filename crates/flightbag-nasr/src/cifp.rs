@@ -38,7 +38,7 @@ pub struct CifpCounts {
     pub airports: usize,
     /// VHF VOR/VORTAC/DME stations (`D `).
     pub vhf_navaids: usize,
-    /// Non-directional beacons (`DB`).
+    /// Non-directional beacons, enroute (`DB`) and of an airport (`PN`).
     pub ndbs: usize,
     /// Enroute RNAV/IFR waypoints (`EA`).
     pub enroute_waypoints: usize,
@@ -368,18 +368,20 @@ pub fn compile_cifp_zip(
     compile_cifp_bytes(&entry_bytes, expected_airac_code, bbox_filter)
 }
 
+/// Places of the fixes, by what makes each one unique in the file.
+///
+/// Idents repeat: two beacons of one ident may lie in one region, one enroute and one of an
+/// airport. A fix is therefore looked for only where its section says it is, and one that is not
+/// there has no place. A leg without a place can be seen; one to a namesake cannot.
 #[derive(Default)]
 struct FixDictionary {
     airports: BTreeMap<String, (i32, i32)>,
     runways: BTreeMap<(String, String), (i32, i32)>,
-    terminal_by_apt: BTreeMap<(String, String), (i32, i32)>,
-    terminal_by_reg: BTreeMap<([u8; 2], String), (i32, i32)>,
-    enroute_by_reg: BTreeMap<([u8; 2], String), (i32, i32)>,
-    enroute_any: BTreeMap<String, (i32, i32)>,
-    vhf_by_reg: BTreeMap<([u8; 2], String), (i32, i32)>,
-    vhf_any: BTreeMap<String, (i32, i32)>,
-    ndb_by_reg: BTreeMap<([u8; 2], String), (i32, i32)>,
-    ndb_any: BTreeMap<String, (i32, i32)>,
+    terminal_waypoints: BTreeMap<(String, String), (i32, i32)>,
+    terminal_ndbs: BTreeMap<(String, [u8; 2], String), (i32, i32)>,
+    enroute_waypoints: BTreeMap<([u8; 2], String), (i32, i32)>,
+    vhf_navaids: BTreeMap<([u8; 2], String), (i32, i32)>,
+    enroute_ndbs: BTreeMap<([u8; 2], String), (i32, i32)>,
 }
 
 impl FixDictionary {
@@ -393,66 +395,38 @@ impl FixDictionary {
         if fix_ident.is_empty() {
             return (CifpWaypointKind::Unfixed, None);
         }
+        let ident = fix_ident.to_owned();
+        let airport = airport_ctx.to_owned();
         match sec {
             b"PA" => (
                 CifpWaypointKind::Airport,
-                self.airports.get(fix_ident).copied(),
+                self.airports.get(&ident).copied(),
             ),
             b"PG" => (
                 CifpWaypointKind::RunwayThreshold,
-                self.runways
-                    .get(&(airport_ctx.to_owned(), fix_ident.to_owned()))
-                    .copied(),
+                self.runways.get(&(airport, ident)).copied(),
             ),
-            b"PC" => {
-                let by_apt = self
-                    .terminal_by_apt
-                    .get(&(airport_ctx.to_owned(), fix_ident.to_owned()))
-                    .copied();
-                let pos = by_apt.or_else(|| {
-                    self.terminal_by_reg
-                        .get(&(region, fix_ident.to_owned()))
-                        .copied()
-                });
-                (CifpWaypointKind::TerminalWaypoint, pos)
-            }
-            b"EA" => {
-                let pos = self
-                    .enroute_by_reg
-                    .get(&(region, fix_ident.to_owned()))
-                    .copied()
-                    .or_else(|| self.enroute_any.get(fix_ident).copied());
-                (CifpWaypointKind::EnrouteWaypoint, pos)
-            }
-            b"D " => {
-                let pos = self
-                    .vhf_by_reg
-                    .get(&(region, fix_ident.to_owned()))
-                    .copied()
-                    .or_else(|| self.vhf_any.get(fix_ident).copied());
-                (CifpWaypointKind::VhfNavaid, pos)
-            }
-            b"DB" | b"PN" => {
-                let pos = self
-                    .ndb_by_reg
-                    .get(&(region, fix_ident.to_owned()))
-                    .copied()
-                    .or_else(|| self.ndb_any.get(fix_ident).copied());
-                (CifpWaypointKind::Ndb, pos)
-            }
-            _ => {
-                let pos = self
-                    .enroute_by_reg
-                    .get(&(region, fix_ident.to_owned()))
-                    .copied()
-                    .or_else(|| {
-                        self.vhf_by_reg
-                            .get(&(region, fix_ident.to_owned()))
-                            .copied()
-                    })
-                    .or_else(|| self.airports.get(fix_ident).copied());
-                (CifpWaypointKind::EnrouteWaypoint, pos)
-            }
+            b"PC" => (
+                CifpWaypointKind::TerminalWaypoint,
+                self.terminal_waypoints.get(&(airport, ident)).copied(),
+            ),
+            b"PN" => (
+                CifpWaypointKind::Ndb,
+                self.terminal_ndbs.get(&(airport, region, ident)).copied(),
+            ),
+            b"D " => (
+                CifpWaypointKind::VhfNavaid,
+                self.vhf_navaids.get(&(region, ident)).copied(),
+            ),
+            b"DB" => (
+                CifpWaypointKind::Ndb,
+                self.enroute_ndbs.get(&(region, ident)).copied(),
+            ),
+            b"EA" => (
+                CifpWaypointKind::EnrouteWaypoint,
+                self.enroute_waypoints.get(&(region, ident)).copied(),
+            ),
+            _ => (CifpWaypointKind::EnrouteWaypoint, None),
         }
     }
 }
@@ -484,7 +458,7 @@ pub fn compile_cifp_bytes(
     let mut dict = FixDictionary::default();
     let mut counts = CifpCounts::default();
 
-    // Pass 1: Coordinate dictionary (`PA`, `PG`, `PC`, `EA`, `D `, `DB`).
+    // Pass 1: Coordinate dictionary (`PA`, `PG`, `PC`, `PN`, `EA`, `D `, `DB`).
     for line in faacifp18_bytes
         .split(|&b| b == b'\n')
         .map(|l| l.strip_suffix(b"\r").unwrap_or(l))
@@ -496,6 +470,20 @@ pub fn compile_cifp_bytes(
             continue;
         }
         match col_byte(line, 5) {
+            // The subsection of an airport's beacon stands in column 6; its other records have
+            // theirs in column 13.
+            Some(b'P') if col_byte(line, 6) == Some(b'N') => {
+                let apt = ascii_trim(cols(line, 7, 10));
+                let ident = ascii_trim(cols(line, 14, 17));
+                let reg = two_bytes(cols(line, 20, 21));
+                if !apt.is_empty()
+                    && !ident.is_empty()
+                    && let Some(pos) = parse_lat_lon_e6(cols(line, 33, 41), cols(line, 42, 51))
+                {
+                    dict.terminal_ndbs.insert((apt, reg, ident), pos);
+                    counts.ndbs = counts.ndbs.saturating_add(1);
+                }
+            }
             Some(b'P') => match col_byte(line, 13) {
                 Some(b'A') => {
                     let apt = ascii_trim(cols(line, 7, 10));
@@ -520,14 +508,11 @@ pub fn compile_cifp_bytes(
                 Some(b'C') => {
                     let apt = ascii_trim(cols(line, 7, 10));
                     let fix = ascii_trim(cols(line, 14, 18));
-                    let reg = two_bytes(cols(line, 20, 21));
-                    if !fix.is_empty()
+                    if !apt.is_empty()
+                        && !fix.is_empty()
                         && let Some(pos) = parse_lat_lon_e6(cols(line, 33, 41), cols(line, 42, 51))
                     {
-                        if !apt.is_empty() {
-                            dict.terminal_by_apt.insert((apt, fix.clone()), pos);
-                        }
-                        dict.terminal_by_reg.insert((reg, fix), pos);
+                        dict.terminal_waypoints.insert((apt, fix), pos);
                         counts.terminal_waypoints = counts.terminal_waypoints.saturating_add(1);
                     }
                 }
@@ -539,8 +524,7 @@ pub fn compile_cifp_bytes(
                 if !fix.is_empty()
                     && let Some(pos) = parse_lat_lon_e6(cols(line, 33, 41), cols(line, 42, 51))
                 {
-                    dict.enroute_any.entry(fix.clone()).or_insert(pos);
-                    dict.enroute_by_reg.insert((reg, fix), pos);
+                    dict.enroute_waypoints.insert((reg, fix), pos);
                     counts.enroute_waypoints = counts.enroute_waypoints.saturating_add(1);
                 }
             }
@@ -553,8 +537,7 @@ pub fn compile_cifp_bytes(
                     if !ident.is_empty()
                         && let Some(p) = pos
                     {
-                        dict.vhf_any.entry(ident.clone()).or_insert(p);
-                        dict.vhf_by_reg.insert((reg, ident), p);
+                        dict.vhf_navaids.insert((reg, ident), p);
                         counts.vhf_navaids = counts.vhf_navaids.saturating_add(1);
                     }
                 }
@@ -564,8 +547,7 @@ pub fn compile_cifp_bytes(
                     if !ident.is_empty()
                         && let Some(p) = parse_lat_lon_e6(cols(line, 33, 41), cols(line, 42, 51))
                     {
-                        dict.ndb_any.entry(ident.clone()).or_insert(p);
-                        dict.ndb_by_reg.insert((reg, ident), p);
+                        dict.enroute_ndbs.insert((reg, ident), p);
                         counts.ndbs = counts.ndbs.saturating_add(1);
                     }
                 }
@@ -1286,5 +1268,66 @@ mod tests {
         let bin = encode_cifp_binary(&compiled).expect("encode ok");
         assert_eq!(&bin[0..8], b"FBCIFP01");
         assert_eq!(&bin[12..16], b"2611");
+    }
+
+    const HEADER: &str =
+        "HDR01FAACIFP18      001P013203973042611  07-OCT-202615:55:03  U.S.A. DOT FAA";
+    /// The beacon of Brainerd, and an enroute beacon of the same ident in the same region that
+    /// lies 370 nautical miles away.
+    const LAREW: &str = "SUSAPNKBRDK3 BR    K3002510HO W N46272383W094012075                       E0030           NARLAREW";
+    const BURNS: &str = "SUSADB       BR    K3003900HOLW N40391569W091072361                       E0010           NARBURNS";
+
+    fn legs_of(lines: &[&str]) -> Vec<CifpProcedureLeg> {
+        let file: Vec<String> = std::iter::once(&HEADER)
+            .chain(lines)
+            .map(|line| format!("{line:<132}"))
+            .collect();
+        let compiled =
+            compile_cifp_bytes(file.join("\n").as_bytes(), "2611", None).expect("compile ok");
+        let procedures = compiled.procedures.into_iter();
+        let transitions = procedures.flat_map(|procedure| procedure.transitions);
+        transitions.flat_map(|transition| transition.legs).collect()
+    }
+
+    #[test]
+    fn a_beacon_of_an_airport_is_not_taken_for_its_enroute_namesake() {
+        let legs = legs_of(&[
+            BURNS,
+            LAREW,
+            "SUSAP KBRDK3FI34   I      050BR   K3PN0NY  R   DF                                 + 04000",
+            "SUSAP KBRDK3FI34   I      060BR   K3DB0N       TF                                 + 04000",
+        ]);
+        let places: Vec<_> = legs
+            .iter()
+            .map(|leg| (leg.kind, leg.latitude_e6, leg.longitude_e6))
+            .collect();
+        assert_eq!(
+            places,
+            [
+                (CifpWaypointKind::Ndb, 46_456_619, -94_022_431),
+                (CifpWaypointKind::Ndb, 40_654_358, -91_123_225),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_fix_that_is_not_where_its_section_says_has_no_place() {
+        let legs = legs_of(&[
+            BURNS,
+            LAREW,
+            "SUSAP N51 K6PCDODLY K60    W     N40410000W074380000                       W0100     NAR           DODLY",
+            "SUSAEAENRT   PIYIN K60    W     N40450000W074350000                       W0100     NAR           PIYIN",
+            "SUSAD        SBJ   K6011290VDHW N40345894W074443048    N40345894W074443048W0100001902     NARSOLBERG",
+            // Another airport's beacon and waypoint, and the rest from another region.
+            "SUSAP KXXXK3FR36   R      010BR   K3PN0E  A    IF",
+            "SUSAP KXXXK6FR36   R      020DODLYK6PC0E       TF",
+            "SUSAP KXXXK3FR36   R      030BR   K6DB0E       TF",
+            "SUSAP KXXXK3FR36   R      040PIYINK3EA0E       TF",
+            "SUSAP KXXXK3FR36   R      050SBJ  K3D 0V       TF",
+        ]);
+        assert_eq!(legs.len(), 5);
+        for leg in legs {
+            assert!(!leg.has_coordinates, "{} has a place", leg.fix_ident);
+        }
     }
 }
