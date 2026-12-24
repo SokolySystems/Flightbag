@@ -536,8 +536,10 @@ pub fn compile_cifp_bytes(
                 Some(b' ') => {
                     let ident = ascii_trim(cols(line, 14, 17));
                     let reg = two_bytes(cols(line, 20, 21));
-                    let pos = parse_lat_lon_e6(cols(line, 56, 64), cols(line, 65, 74))
-                        .or_else(|| parse_lat_lon_e6(cols(line, 33, 41), cols(line, 42, 51)));
+                    // A VOR and its DME can stand apart, and airways and courses run from the VOR.
+                    // Only a station without a VOR is where its DME or TACAN is.
+                    let pos = parse_lat_lon_e6(cols(line, 33, 41), cols(line, 42, 51))
+                        .or_else(|| parse_lat_lon_e6(cols(line, 56, 64), cols(line, 65, 74)));
                     if !ident.is_empty()
                         && let Some(p) = pos
                     {
@@ -1312,6 +1314,24 @@ mod tests {
                 (CifpWaypointKind::Ndb, 46_456_619, -94_022_431),
                 (CifpWaypointKind::Ndb, 40_654_358, -91_123_225),
             ]
+        );
+    }
+
+    #[test]
+    fn a_navaid_is_where_its_vor_is_and_without_one_where_its_dme_is() {
+        let legs = legs_of(&[
+            "SUSAD        JAC   K1011540VDLW N43371574W110435407    N43371696W110435881E0130064521     NARJACKSON",
+            "SUSAD        AAT   K2011665 DHW                    AAT N41290007W120334155E0133043782     NARALTURAS",
+            "SUSAP KJACK1FD19   R      010JAC  K1D 0V       IF",
+            "SUSAP KJACK1FD19   R      020AAT  K2D 0V       TF",
+        ]);
+        let places: Vec<_> = legs
+            .iter()
+            .map(|leg| (leg.latitude_e6, leg.longitude_e6))
+            .collect();
+        assert_eq!(
+            places,
+            [(43_621_039, -110_731_686), (41_483_353, -120_561_542)]
         );
     }
 
