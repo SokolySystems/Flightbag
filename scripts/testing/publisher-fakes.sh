@@ -76,6 +76,12 @@ case "$action" in
             esac
         done
         mkdir -p "$dest"
+        # The file named by FAKE_GH_DOWNLOAD_FAILS holds one asset name, whose next download fails.
+        if [ -f "${FAKE_GH_DOWNLOAD_FAILS:-}" ] && [ "$patterns" = " $(cat "$FAKE_GH_DOWNLOAD_FAILS")" ]; then
+            rm "$FAKE_GH_DOWNLOAD_FAILS"
+            echo "fake gh: simulated 504 Gateway Timeout" >&2
+            exit 1
+        fi
         [ -z "${FAKE_DOWNLOAD_LOG:-}" ] || echo "download $tag$patterns" >>"$FAKE_DOWNLOAD_LOG"
         for asset in "$dir"/*; do
             [ -f "$asset" ] || continue

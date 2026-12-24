@@ -205,8 +205,9 @@ manifest_correction() { jq -r '.correction.number // 0' "$1" 2>/dev/null || echo
 # Decides whether the edition just built in `out` may replace the published one: yes when the
 # Release holds none, when it carries a higher correction, or when the upstream input changed
 # (the last two loudly: the CID changes). A lower correction never replaces a higher one, since
-# consumers would refuse it. From the same input and correction it refreshes only the posting
-# marker and returns 1, so the published bytes stay.
+# consumers would refuse it. While the published manifest cannot be read, neither is known, so
+# the published bytes stay and the next run tries again. From the same input and correction it
+# refreshes only the posting marker and returns 1, so the published bytes stay.
 # Arguments: <product> <date> <slot> <out> <fingerprint> <asset list>; uses the caller's `$GH`,
 # `$WORK`, `has_line`, `log`, `warn`, `problem` and `gh_write`.
 may_replace_published() {
@@ -218,7 +219,11 @@ may_replace_published() {
   marker="$(product_marker "$product")"
   has_line "$assets" "$artifact" && has_line "$assets" "$manifest" || return 0
   mkdir -p "$published"
-  "$GH" release download "$tag" -p "$manifest" -D "$published" --clobber >/dev/null 2>&1 || true
+  if ! "$GH" release download "$tag" -p "$manifest" -D "$published" --clobber >/dev/null 2>&1 \
+    || ! jq -e 'type == "object"' "$published/$manifest" >/dev/null 2>&1; then
+    problem "$slot" "$product $date: the published $manifest cannot be read; keeping the published $artifact"
+    return 1
+  fi
   before="$(upstream_inputs "$published/$manifest")"
   after="$(upstream_inputs "$out/$manifest")"
   corrected_before="$(manifest_correction "$published/$manifest")"
