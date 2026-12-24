@@ -116,10 +116,17 @@ expect_log '^upload .*\.bin$' 0 "FORCE_REBUILD must not replace an edition from 
     || fail "FORCE_REBUILD changed published bytes"
 rm "$FAKE_UPSTREAM/nasr-2026-11-26.bytes"
 
-# Upstream re-posts the pre-staged NASR edition with new bytes: rebuild and replace that
-# edition only, warning that its CID changes.
+# Upstream re-posts the pre-staged NASR edition with new bytes. While the published manifest
+# cannot be read the published edition stays; the next run rebuilds and replaces that edition
+# only, warning that its CID changes.
 current_before="$(cat "$FAKE_GH_ROOT/airac-2026-10-29/airspace.pmtiles")"
 post nasr-2026-11-26 "second posting"
+echo manifest.json >"$scratch/download-fails"
+run_publisher "2026-11-24T09:50:00Z" FAKE_GH_DOWNLOAD_FAILS="$scratch/download-fails" || fail "unreadable-manifest run exited non-zero"
+[ ! -e "$scratch/download-fails" ] || fail "the download of the published manifest did not fail"
+expect_log '^upload airac-2026-11-26 ' 0 "an edition whose published manifest cannot be read must stay as it is"
+grep -q '::warning::nasr 2026-11-26: the published manifest.json cannot be read; keeping the published airspace.pmtiles' "$scratch/run.log" \
+    || { cat "$scratch/run.log" >&2; fail "an unreadable published manifest must be reported"; }
 run_publisher "2026-11-24T10:00:00Z" || fail "re-post run exited non-zero"
 expect_log '^build ' 1 "a re-post must rebuild exactly one edition"
 expect_log '^build nasr 2026-11-26$' 1 "the re-posted edition must be the one rebuilt"
@@ -210,6 +217,11 @@ rm "$FAKE_UPSTREAM/cifp-2026-10-29.correction"
 corrected="$(sha256_of "$FAKE_GH_ROOT/airac-2026-10-29/cifp_procedures.bin")"
 cp "$FAKE_UPSTREAM/cifp-2026-10-29" "$scratch/posting"
 post cifp-2026-10-29 "posted again"
+echo cifp_faa_cifp.json >"$scratch/download-fails"
+run_publisher "2026-11-24T06:35:00Z" FAKE_GH_DOWNLOAD_FAILS="$scratch/download-fails" || fail "the run that cannot read the correction must report through its outputs"
+[ ! -e "$scratch/download-fails" ] || fail "the download of the corrected manifest did not fail"
+expect_output 'required_failed=true' "a correction that cannot be read"
+[ "$(sha256_of "$FAKE_GH_ROOT/airac-2026-10-29/cifp_procedures.bin")" = "$corrected" ] || fail "a correction that cannot be read was taken back"
 run_publisher "2026-11-24T06:40:00Z" || fail "the run without the correction must report through its outputs"
 expect_output 'required_failed=true' "a correction that got lost"
 [ "$(sha256_of "$FAKE_GH_ROOT/airac-2026-10-29/cifp_procedures.bin")" = "$corrected" ] || fail "a correction was taken back"
