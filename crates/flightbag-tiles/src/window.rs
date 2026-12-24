@@ -7,6 +7,8 @@
 
 use std::collections::BTreeMap;
 
+use flightbag_nasr::Correction;
+
 use crate::PROTOTYPE_DISCLAIMER;
 use crate::ipfs::ArtifactStorage;
 use crate::manifest::{RollingEntry, RollingManifest};
@@ -123,6 +125,9 @@ pub struct IndexedEdition {
     pub size_bytes: u64,
     /// Lowercase SHA-256 hex digest of the artifact.
     pub sha256_hex: String,
+    /// Set when the artifact replaces a faulty one of the same cycle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correction: Option<Correction>,
     /// Release download URL (HTTP `Range`, but no CORS headers: native clients only), or `None`
     /// for an artifact stored on IPFS only.
     pub release_url: Option<String>,
@@ -209,6 +214,7 @@ fn indexed(
         file: entry.file.clone(),
         size_bytes: entry.size_bytes,
         sha256_hex: entry.sha256_hex.clone(),
+        correction: entry.correction.clone(),
         release_url: (entry.storage != ArtifactStorage::Ipfs).then(|| entry.url.clone()),
         site_path: on_site(entry, site_max_bytes).then(|| {
             format!(

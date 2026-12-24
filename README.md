@@ -63,9 +63,9 @@ more times just after the Thursday 09:01Z AIRAC cutover, and on manual `workflow
 Every run does the same thing, so a delayed or dropped scheduled run is made up by the next one:
 
 1. Probe FAA for the effective and the next 28-day NASR and CIFP editions.
-2. Build an edition only when its `airac-YYYY-MM-DD` Release is incomplete or FAA re-posted the
-   archive (`Last-Modified` or size changed since the recorded build). A run with nothing new
-   stops after the probes.
+2. Build an edition only when its `airac-YYYY-MM-DD` Release is incomplete, FAA re-posted the
+   archive (`Last-Modified` or size changed since the recorded build), or a correction names it.
+   A run with nothing new stops after the probes.
 3. Publish `airspace.pmtiles`, `cifp_procedures.bin`, their `.sha256` and `.cid.json`
    companions and manifests to the cycle's Release. The next edition is published as a
    prerelease as soon as FAA posts it, weeks before it is effective.
@@ -79,6 +79,13 @@ Every run does the same thing, so a delayed or dropped scheduled run is made up 
 edition can be downloaded ahead of time but is never `current` before its effective instant.
 If the next edition fails to build, the run reports it and leaves `current` alone; if no
 effective NASR edition is published, the run fails and the deployed site stays as it was.
+
+A published edition keeps its bytes while its FAA input does. To replace one that was compiled
+wrongly, fix the compiler and add a row to `CORRECTIONS` in
+`crates/flightbag-nasr/src/corrections.rs`, with a number that rises within the cycle and the
+reason in words for its users. The next run replaces that edition alone, and its entries in
+`manifest.json` and `cycles.json` carry `correction: {number, reason}`. Among the entries of one
+authority and cycle, consumers use the one with the highest number; no `correction` counts as 0.
 
 GitHub Pages (CORS and HTTP `Range`, usable from a browser):
 

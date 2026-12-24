@@ -17,6 +17,7 @@ fn args(list: &[&str]) -> Vec<String> {
 fn entry(url: &str, mirror_urls: &[&str]) -> RollingEntry {
     RollingEntry {
         title: None,
+        correction: None,
         states: Vec::new(),
         terrain: None,
         authority: "faa_vfr_sectional".to_owned(),

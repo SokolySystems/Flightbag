@@ -5,7 +5,9 @@ use std::path::Path;
 
 use flightbag_core::{EditionManifest, SourceDigest};
 use flightbag_nasr::charts::{HarvestedRasterPyramid, RasterChartSeries, ResolvedChartCycle};
-use flightbag_nasr::{PublishedCifpManifest, PublishedDtppManifest, PublishedWaypointsManifest};
+use flightbag_nasr::{
+    Correction, PublishedCifpManifest, PublishedDtppManifest, PublishedWaypointsManifest,
+};
 
 use crate::archive::{ArchiveError, RasterArchiveParams, write_raster_pmtiles_archive};
 use crate::ipfs::{ArtifactStorage, IpfsOptions, IpfsPublication, annotate_entries};
@@ -148,6 +150,10 @@ pub struct RollingEntry {
     /// Two-letter state codes the artifact covers, for an authority split by region.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub states: Vec<String>,
+    /// Set when the artifact replaces a faulty one of the same cycle. Among the entries of one
+    /// authority and cycle the highest number is the valid one, wherever it was listed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correction: Option<Correction>,
     /// Tile encoding and attribution of a terrain pack.
     #[serde(flatten, default, skip_serializing_if = "Option::is_none")]
     pub terrain: Option<TerrainEncoding>,
@@ -406,6 +412,7 @@ pub fn build_rolling_manifest(
             );
             entries.push(RollingEntry {
                 title: None,
+                correction: nasr.correction,
                 states: Vec::new(),
                 terrain: None,
                 authority: "faa_nasr".to_owned(),
@@ -441,6 +448,7 @@ pub fn build_rolling_manifest(
                 expand_url_template(url_template, &cifp.effective_date, &cifp.cifp_binary.file);
             entries.push(RollingEntry {
                 title: None,
+                correction: cifp.correction,
                 states: Vec::new(),
                 terrain: None,
                 authority: cifp.authority,
@@ -479,6 +487,7 @@ pub fn build_rolling_manifest(
             );
             entries.push(RollingEntry {
                 title: None,
+                correction: wpt.correction,
                 states: Vec::new(),
                 terrain: None,
                 authority: wpt.authority,
@@ -514,6 +523,7 @@ pub fn build_rolling_manifest(
                 expand_url_template(url_template, &dtpp.effective_date, &dtpp.dtpp_binary.file);
             entries.push(RollingEntry {
                 title: None,
+                correction: dtpp.correction,
                 states: Vec::new(),
                 terrain: None,
                 authority: dtpp.authority,
@@ -582,6 +592,7 @@ pub fn build_rolling_manifest(
             );
             entries.push(RollingEntry {
                 title: None,
+                correction: None,
                 states: Vec::new(),
                 terrain: None,
                 authority: chart.authority,

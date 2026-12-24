@@ -179,6 +179,18 @@ chart_set_encoder_args() {
   esac
 }
 
+# What the marker of an edition records of the probe on stdin: the edition is rebuilt when it
+# differs. ETags are left out: they can differ between the mirrors behind one upstream host,
+# which would read as a re-post on every run. A probe that names the artifact format it builds
+# adds it, so a new format rebuilds that product's listed editions the way a re-post does; one
+# that names a correction adds its number, which rebuilds that edition alone. The markers of
+# every other product stay as they are.
+edition_fingerprint() {
+  jq -cS '{url, last_modified: .upstream.last_modified, size_bytes: .upstream.size_bytes}
+    + (if .artifact_format then {artifact_format} else {} end)
+    + (if .correction then {correction: .correction.number} else {} end)'
+}
+
 # The upstream SHA-256 digests a manifest records (`upstream_sha256_hex`, or `sha256_hex` of an
 # `upstream_*` object), sorted and comma-joined; empty when it records none.
 upstream_inputs() {
@@ -187,14 +199,20 @@ upstream_inputs() {
     | sort | join(",")' "$1" 2>/dev/null || true
 }
 
+# The number of the correction a manifest records, 0 when it records none.
+manifest_correction() { jq -r '.correction.number // 0' "$1" 2>/dev/null || echo 0; }
+
 # Decides whether the edition just built in `out` may replace the published one: yes when the
-# Release holds none, or when the upstream input changed (loudly: the CID changes). From the same
-# input it refreshes only the posting marker and returns 1, so the published bytes stay.
+# Release holds none, when it carries a higher correction, or when the upstream input changed
+# (the last two loudly: the CID changes). A lower correction never replaces a higher one, since
+# consumers would refuse it. From the same input and correction it refreshes only the posting
+# marker and returns 1, so the published bytes stay.
 # Arguments: <product> <date> <slot> <out> <fingerprint> <asset list>; uses the caller's `$GH`,
 # `$WORK`, `has_line`, `log`, `warn`, `problem` and `gh_write`.
 may_replace_published() {
   local product="$1" date="$2" slot="$3" out="$4" fingerprint="$5" assets="$6"
   local tag="airac-$2" artifact manifest marker published="$WORK/published/$2" before after
+  local corrected_before corrected_after
   artifact="$(product_artifact "$product")"
   manifest="$(product_manifest "$product")"
   marker="$(product_marker "$product")"
@@ -203,6 +221,16 @@ may_replace_published() {
   "$GH" release download "$tag" -p "$manifest" -D "$published" --clobber >/dev/null 2>&1 || true
   before="$(upstream_inputs "$published/$manifest")"
   after="$(upstream_inputs "$out/$manifest")"
+  corrected_before="$(manifest_correction "$published/$manifest")"
+  corrected_after="$(manifest_correction "$out/$manifest")"
+  if [ "$corrected_after" -gt "$corrected_before" ]; then
+    warn "$product $date ($slot): correction $corrected_after replaces the published $artifact, its CID changes: $(jq -r '.correction.reason' "$out/$manifest")"
+    return 0
+  fi
+  if [ "$corrected_after" -lt "$corrected_before" ]; then
+    problem "$slot" "$product $date: the published $artifact carries correction $corrected_before and this build only $corrected_after; keeping the published one"
+    return 1
+  fi
   if [ -z "$before" ]; then
     # A manifest without its upstream input cannot be listed, so nothing consumes those bytes.
     warn "$product $date ($slot): the published $manifest records no upstream input; replacing $artifact"

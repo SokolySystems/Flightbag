@@ -5,10 +5,10 @@ pub mod verify;
 
 use std::path::Path;
 
-use flightbag_nasr::ResolvedCycle;
 use flightbag_nasr::surface::{
     AirportSurfaceCounts, AirportSurfaceDataset, AirportSurfaceSources, US_SURFACE_BBOX,
 };
+use flightbag_nasr::{Correction, ResolvedCycle, correction_of};
 
 use crate::archive::{ArchiveError, write_vector_pmtiles_archive};
 use crate::ipfs::ArtifactStorage;
@@ -111,6 +111,9 @@ pub struct PublishedAirportSurfaceManifest {
     pub overture_sha256_hex: String,
     /// Aggregate FAA AIS layer cache SHA-256 hex digest.
     pub faa_ais_sha256_hex: String,
+    /// Set when this edition replaces a faulty one of the same cycle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correction: Option<Correction>,
     /// Compiled `airport_surface.pmtiles` artifact metadata.
     pub airport_surface_pmtiles: PublishedArtifactRecord,
     /// Synthesized airport & layer feature counts.
@@ -142,6 +145,7 @@ pub fn write_airport_surface_manifest(
         expires_date: cycle.expires_date.clone(),
         effective_from_utc: cycle.effective_from_utc.clone(),
         effective_until_utc: cycle.effective_until_utc.clone(),
+        correction: correction_of("faa_airport_surface", &cycle.effective_date),
         upstream_url: upstream_url.to_owned(),
         upstream_sha256_hex: upstream_sha256_hex.to_owned(),
         overture_release: sources.overture_release.clone(),
@@ -195,6 +199,7 @@ pub(crate) fn read_rolling_surface_entry(
     );
     Ok(Some(RollingEntry {
         title: None,
+        correction: surf.correction,
         states: Vec::new(),
         terrain: None,
         authority: surf.authority,

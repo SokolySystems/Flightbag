@@ -162,7 +162,8 @@ pub(crate) fn run_probe_surface(args: &ProbeSurfaceArgs) -> Result<(), CliError>
         "artifact_format": SURFACE_ARTIFACT_FORMAT,
         "overture_release": args.overture_release,
     });
-    let text = serde_json::to_string_pretty(&report).map_err(|e| CliError::Json(e.to_string()))?;
+    let text = serde_json::to_string_pretty(&crate::with_correction("faa_airport_surface", report))
+        .map_err(|e| CliError::Json(e.to_string()))?;
     println!("{text}");
     Ok(())
 }

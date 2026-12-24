@@ -18,7 +18,9 @@ use std::path::Path;
 
 use flightbag_core::{AirspaceVolume, AuthoritySource, EditionManifest, SourceDigest};
 use flightbag_nasr::boolean2d::polygons_bbox;
-use flightbag_nasr::{NasrAirspaceCounts, NasrArchiveFingerprint, ResolvedCycle};
+use flightbag_nasr::{
+    Correction, NasrAirspaceCounts, NasrArchiveFingerprint, ResolvedCycle, correction_of,
+};
 
 pub use archive::ArchiveError;
 pub use chartset::{ChartSetSource, write_chart_set};
@@ -92,6 +94,9 @@ pub struct PublishedCycleManifest {
     pub effective_until_utc: String,
     /// Upstream FAA NASR archive provenance.
     pub upstream_nasr: UpstreamSourceRecord,
+    /// Set when this edition replaces a faulty one of the same cycle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correction: Option<Correction>,
     /// Compiled `airspace.pmtiles` artifact metadata.
     pub airspace_pmtiles: PublishedArtifactRecord,
     /// Compiled 3D airspace volume counts by class.
@@ -215,6 +220,7 @@ pub fn write_cycle_manifest(
         expires_date: cycle.expires_date.clone(),
         effective_from_utc: cycle.effective_from_utc.clone(),
         effective_until_utc: cycle.effective_until_utc.clone(),
+        correction: correction_of("faa_nasr", &cycle.effective_date),
         upstream_nasr: UpstreamSourceRecord {
             authority: "faa_nasr".to_owned(),
             url: nasr_fp.url.clone(),

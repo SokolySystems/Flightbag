@@ -94,7 +94,8 @@ FAKE
 
 # Fake upstream: `$FAKE_UPSTREAM/<product>-<date>` holds the posting's Last-Modified (or the
 # word ERROR for an outage), and the archive's bytes unless `<product>-<date>.bytes` holds them;
-# `fail-build-<product>-<date>` makes that build fail. The waypoints
+# `fail-build-<product>-<date>` makes that build fail, and `<product>-<date>.correction` holds
+# the number of its correction, which changes what the build makes of the archive. The waypoints
 # probe names the artifact format `$FAKE_WAYPOINTS_FORMAT` (SIMWPT02 when unset, none when
 # empty), as `flightbag probe-waypoints` does. Cycle
 # arithmetic, content identifiers, the rolling manifest and the index come from the real CLI.
@@ -115,6 +116,10 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 posting="$FAKE_UPSTREAM/$product-$date"
+correction='{}'
+if [ -f "$posting.correction" ]; then
+    correction="$(jq -n --argjson n "$(cat "$posting.correction")" '{correction: {number: $n, reason: "test reason \($n)"}}')"
+fi
 case "$sub" in
     probe-*)
         if [ ! -f "$posting" ]; then
@@ -127,7 +132,7 @@ case "$sub" in
                     jq --arg f "${FAKE_WAYPOINTS_FORMAT-SIMWPT02}" '. + {artifact_format: $f}'
                 else
                     cat
-                fi
+                fi | jq --argjson c "$correction" '. + $c'
         fi
         ;;
     build-*)
@@ -141,7 +146,7 @@ case "$sub" in
             airport_surface) artifact=airport_surface.pmtiles manifest=airport_surface_faa_airport_surface.json ;;
         esac
         mkdir -p "$out"
-        printf '%s %s %s\n' "$product" "$date" "$(cat "$posting")" >"$out/$artifact"
+        printf '%s %s %s%s\n' "$product" "$date" "$(cat "$posting")" "$(cat "$posting.correction" 2>/dev/null || true)" >"$out/$artifact"
         if command -v sha256sum >/dev/null 2>&1; then
             sha="$(sha256sum "$out/$artifact" | cut -d' ' -f1)"
         else
@@ -161,7 +166,8 @@ case "$sub" in
         fi
         base="$(jq -n --argjson c "$cycle" '{schema_version: 1, disclaimer: "test", cycle_index: 0,
             airac_code: $c.airac_code, effective_date: $c.effective_date, expires_date: $c.expires_date,
-            effective_from_utc: $c.effective_from_utc, effective_until_utc: $c.effective_until_utc}')"
+            effective_from_utc: $c.effective_from_utc, effective_until_utc: $c.effective_until_utc}' \
+            | jq --argjson c "$correction" '. + $c')"
         case "$product" in
             nasr)
                 jq -n --argjson b "$base" --argjson r "$record" --arg u "$upstream_sha" '$b + {

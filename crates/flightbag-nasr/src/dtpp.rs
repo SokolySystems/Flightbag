@@ -17,6 +17,7 @@ use quick_xml::events::{BytesStart, Event};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+use crate::corrections::{Correction, correction_of};
 use crate::cycles::ResolvedCycle;
 use crate::fetch::{FetchError, NasrArchiveFingerprint, Transport, UreqTransport};
 
@@ -136,6 +137,9 @@ pub struct PublishedDtppManifest {
     pub upstream_url: String,
     /// Lowercase SHA-256 hex digest of `d-TPP_Metafile.xml`.
     pub upstream_sha256_hex: String,
+    /// Set when this edition replaces a faulty one of the same cycle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correction: Option<Correction>,
     /// Compiled `dtpp_plates.bin` metadata.
     pub dtpp_binary: DtppBinaryArtifact,
     /// Compiled airport, plate, and unique PDF counts.
@@ -734,6 +738,7 @@ pub fn write_dtpp_pack(
         expires_date: cycle.expires_date.clone(),
         effective_from_utc: cycle.effective_from_utc.clone(),
         effective_until_utc: cycle.effective_until_utc.clone(),
+        correction: correction_of("faa_dtpp", &cycle.effective_date),
         upstream_url: upstream.url.clone(),
         upstream_sha256_hex: upstream.sha256_hex.clone(),
         dtpp_binary: DtppBinaryArtifact {
