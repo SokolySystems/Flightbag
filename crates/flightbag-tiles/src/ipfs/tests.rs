@@ -58,6 +58,7 @@ impl Drop for Scratch {
 fn entry(authority: &str, file: &str, size_bytes: u64, sha256_hex: &str) -> RollingEntry {
     RollingEntry {
         title: None,
+        correction: None,
         states: Vec::new(),
         terrain: None,
         authority: authority.to_owned(),

@@ -4,10 +4,12 @@
 #   - the instant is resolved once (`flightbag plan`) and every later step receives explicit
 #     cycle dates and that instant, so a run straddling a cutover cannot change its mind;
 #   - an edition is rebuilt only when its `airac-<date>` Release lacks an asset, or the upstream
-#     validators or artifact format recorded at its last build differ from the current ones;
+#     validators, artifact format or correction recorded at its last build differ from the
+#     current ones;
 #   - a published edition is never re-encoded from the same upstream input, since consumers hold
-#     it by CID: a rebuild (re-post, new format, FORCE_REBUILD) replaces it only when its
-#     upstream SHA-256 changed, warning that the CID changes (`may_replace_published`);
+#     it by CID: a rebuild (re-post, new format, correction, FORCE_REBUILD) replaces it only
+#     when its upstream SHA-256 changed or its correction is higher than the published one,
+#     warning that the CID changes (`may_replace_published`);
 #   - `current`/`upcoming` come from `flightbag index`, a pure function of the published
 #     editions and the instant, never from which trigger started the run;
 #   - a failing `upcoming` edition is reported and skipped; a missing `current` NASR edition
@@ -160,12 +162,7 @@ ensure_edition() {
     return 0
   fi
 
-  # ETags are left out: they can differ between the mirrors behind one upstream host, which
-  # would read as a re-post on every run. A probe that names the artifact format it builds adds
-  # it, so a new format rebuilds that product's listed editions the way a re-post does; the
-  # markers of every other product stay as they are.
-  fingerprint="$(jq -cS '{url, last_modified: .upstream.last_modified, size_bytes: .upstream.size_bytes}
-    + (if .artifact_format then {artifact_format} else {} end)' <<<"$probe")"
+  fingerprint="$(edition_fingerprint <<<"$probe")"
   if [ "$complete" = "true" ] && [ "$FORCE_REBUILD" != "true" ]; then
     local recorded_dir="$WORK/recorded/$date" recorded=""
     mkdir -p "$recorded_dir"

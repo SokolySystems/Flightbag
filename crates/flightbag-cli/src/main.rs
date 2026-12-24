@@ -23,6 +23,7 @@ use flightbag_nasr::cifp::{
     CifpCounts, cifp_url, compile_cifp_zip, fetch_cifp_zip, fingerprint_local_cifp_zip,
     write_cifp_pack,
 };
+use flightbag_nasr::corrections::correction_of;
 use flightbag_nasr::cycles::{CycleSpec, now_utc, resolve_cycle};
 use flightbag_nasr::dtpp::{
     DEFAULT_DTPP_AIRPORTS, DtppCounts, compile_dtpp_records, dtpp_metafile_url,
@@ -427,7 +428,24 @@ fn run_plan(explicit_now: Option<&str>) -> Result<(), CliError> {
 }
 
 fn run_probe_nasr(cycle: &str) -> Result<(), CliError> {
-    print_json(&nasr_probe_report(cycle)?)
+    print_json(&with_correction("faa_nasr", nasr_probe_report(cycle)?))
+}
+
+/// The probe of one cycle with the correction the build would write, when there is one. The
+/// publisher records its number in the edition marker, so a new correction rebuilds that
+/// edition and no other.
+pub(crate) fn with_correction(authority: &str, mut report: serde_json::Value) -> serde_json::Value {
+    let correction = report
+        .get("cycle")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|date| correction_of(authority, date));
+    if let (Some(correction), Some(fields)) = (correction, report.as_object_mut()) {
+        fields.insert(
+            "correction".to_owned(),
+            serde_json::json!({ "number": correction.number, "reason": correction.reason }),
+        );
+    }
+    report
 }
 
 /// The NASR probe plus the binary format the build would write. The publisher records it in
@@ -440,7 +458,7 @@ fn run_probe_waypoints(cycle: &str) -> Result<(), CliError> {
             waypoints_artifact_format().into(),
         );
     }
-    print_json(&report)
+    print_json(&with_correction("faa_nasr_waypoints", report))
 }
 
 fn waypoints_artifact_format() -> String {
@@ -485,9 +503,7 @@ fn run_probe_cifp(cycle: &str) -> Result<(), CliError> {
         "published": probe.published,
         "upstream": probe.validators,
     });
-    let text = serde_json::to_string_pretty(&report).map_err(|e| CliError::Json(e.to_string()))?;
-    println!("{text}");
-    Ok(())
+    print_json(&with_correction("faa_cifp", report))
 }
 
 fn run_probe_dtpp(cycle: &str) -> Result<(), CliError> {
@@ -505,9 +521,7 @@ fn run_probe_dtpp(cycle: &str) -> Result<(), CliError> {
         "published": probe.published,
         "upstream": probe.validators,
     });
-    let text = serde_json::to_string_pretty(&report).map_err(|e| CliError::Json(e.to_string()))?;
-    println!("{text}");
-    Ok(())
+    print_json(&with_correction("faa_dtpp", report))
 }
 
 fn run_probe_charts(cycle: &str, series_raw: &str) -> Result<(), CliError> {

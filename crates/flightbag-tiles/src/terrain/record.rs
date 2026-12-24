@@ -192,6 +192,7 @@ impl PublishedTerrainPack {
             bounds: self.bounds,
             coverage: Vec::new(),
             title: Some(self.title),
+            correction: None,
             states: Vec::new(),
             terrain: Some(self.encoding),
         }

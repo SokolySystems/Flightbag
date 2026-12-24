@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::GeoBbox;
+use crate::corrections::{Correction, correction_of};
 use crate::cycles::ResolvedCycle;
 use crate::fetch::{FetchError, NasrArchiveFingerprint, Transport};
 
@@ -115,6 +116,9 @@ pub struct PublishedCifpManifest {
     pub upstream_url: String,
     /// Lowercase SHA-256 hex digest of `CIFP_YYMMDD.zip`.
     pub upstream_sha256_hex: String,
+    /// Set when this edition replaces a faulty one of the same cycle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correction: Option<Correction>,
     /// Compiled `cifp_procedures.bin` metadata.
     pub cifp_binary: CifpBinaryArtifact,
     /// Compiled entity and leg counts.
@@ -1012,6 +1016,7 @@ pub fn write_cifp_pack(
         expires_date: cycle.expires_date.clone(),
         effective_from_utc: cycle.effective_from_utc.clone(),
         effective_until_utc: cycle.effective_until_utc.clone(),
+        correction: correction_of("faa_cifp", &cycle.effective_date),
         upstream_url: upstream.url.clone(),
         upstream_sha256_hex: upstream.sha256_hex.clone(),
         cifp_binary: CifpBinaryArtifact {

@@ -126,6 +126,9 @@ pub struct PublishedWaypointsManifest {
     pub upstream_url: String,
     /// Lowercase SHA-256 hex digest of `28DaySubscription_Effective_YYYY-MM-DD.zip`.
     pub upstream_sha256_hex: String,
+    /// Set when this edition replaces a faulty one of the same cycle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correction: Option<crate::corrections::Correction>,
     /// Compiled `nasr_waypoints.bin` metadata.
     pub waypoints_binary: WaypointsBinaryArtifact,
     /// Compiled waypoint counts.

@@ -7,7 +7,7 @@
 #      the 09:01Z cutover, a new waypoints artifact format, a failing upcoming build, a missing
 #      effective edition, an upstream outage, dry-run, and the static-site size limit; and that
 #      no published edition is re-encoded from unchanged upstream input (re-post of the same
-#      bytes, new format, FORCE_REBUILD).
+#      bytes, new format, FORCE_REBUILD) unless a correction says so, once, for that edition.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -168,6 +168,52 @@ done
 deploy_if_staged
 run_publisher "2026-11-24T06:00:00Z" || fail "post-upgrade idle run exited non-zero"
 expect_log '^build ' 0 "once recorded, the format must not rebuild again"
+
+# A correction rebuilds and replaces the one edition it names, from the same upstream input, and
+# tells consumers its number and reason. It is done once.
+cifp_before="$(cat "$FAKE_GH_ROOT/airac-2026-11-26/cifp_procedures.bin")"
+others_before="$(cd "$FAKE_GH_ROOT" && for f in airac-*/*.{pmtiles,bin,upstream.json}; do
+    [ "$f" = airac-2026-10-29/cifp_procedures.bin ] || [ "$f" = airac-2026-10-29/cifp.upstream.json ] \
+        || printf '%s %s\n' "$f" "$(sha256_of "$f")"
+done)"
+entries_before="$(jq -S '[.entries[] | select(.authority != "faa_cifp" or .effective_date != "2026-10-29")]' "$site/manifest.json")"
+expect_json "$site/manifest.json" 'all(.entries[]; has("correction") | not)' "an edition that was never corrected must not mention corrections"
+echo 1 >"$FAKE_UPSTREAM/cifp-2026-10-29.correction"
+run_publisher "2026-11-24T06:10:00Z" || { cat "$scratch/run.log" >&2; fail "correcting run exited non-zero"; }
+expect_log '^build ' 1 "a correction must rebuild exactly one edition"
+expect_log '^build cifp 2026-10-29$' 1 "the corrected edition must be the one rebuilt"
+expect_log '^upload airac-2026-10-29 cifp_procedures\.bin$' 1 "a correction must replace the published edition"
+grep -q '::warning::cifp 2026-10-29 (current): correction 1 replaces the published cifp_procedures.bin, its CID changes: test reason 1' "$scratch/run.log" \
+    || { cat "$scratch/run.log" >&2; fail "a correction must be announced with its reason"; }
+expect_output 'deploy=true' "correcting run"
+expect_json "$site/manifest.json" '[.entries[] | select(.correction)] | length == 1' "one entry must be corrected"
+expect_json "$site/manifest.json" '.entries[] | select(.authority == "faa_cifp" and .effective_date == "2026-10-29") | .correction == {number: 1, reason: "test reason 1"}' "consumers must see the number and the reason"
+expect_json "$site/cycles.json" '.editions.faa_cifp.current.correction.number == 1' "the web index must name the correction"
+[ "$(jq -r '.entries[] | select(.correction) | .sha256_hex' "$site/manifest.json")" = "$(sha256_of "$FAKE_GH_ROOT/airac-2026-10-29/cifp_procedures.bin")" ] \
+    || fail "the corrected entry must describe the corrected bytes"
+cmp -s "$site/cycles/2026-10-29/cifp_procedures.bin" "$FAKE_GH_ROOT/airac-2026-10-29/cifp_procedures.bin" || fail "the static site must serve the corrected bytes"
+[ "$(jq -S '[.entries[] | select(.authority != "faa_cifp" or .effective_date != "2026-10-29")]' "$site/manifest.json")" = "$entries_before" ] \
+    || fail "a correction must leave every other entry as it was"
+[ "$(cat "$FAKE_GH_ROOT/airac-2026-11-26/cifp_procedures.bin")" = "$cifp_before" ] || fail "a correction touched the next cycle"
+[ "$(cd "$FAKE_GH_ROOT" && for f in airac-*/*.{pmtiles,bin,upstream.json}; do
+    [ "$f" = airac-2026-10-29/cifp_procedures.bin ] || [ "$f" = airac-2026-10-29/cifp.upstream.json ] \
+        || printf '%s %s\n' "$f" "$(sha256_of "$f")"
+done)" = "$others_before" ] || fail "a correction touched another edition or its marker"
+deploy_if_staged
+run_publisher "2026-11-24T06:20:00Z" || fail "idle run after a correction exited non-zero"
+expect_log '^build ' 0 "a recorded correction must not rebuild again"
+run_publisher "2026-11-24T06:30:00Z" FORCE_REBUILD=true || fail "forced run after a correction exited non-zero"
+expect_log '^upload .*\.(pmtiles|bin)$' 0 "the same correction must not replace the edition again"
+
+# A build that lacks the published correction must not take it back, not even from new input.
+rm "$FAKE_UPSTREAM/cifp-2026-10-29.correction"
+corrected="$(sha256_of "$FAKE_GH_ROOT/airac-2026-10-29/cifp_procedures.bin")"
+cp "$FAKE_UPSTREAM/cifp-2026-10-29" "$scratch/posting"
+post cifp-2026-10-29 "posted again"
+run_publisher "2026-11-24T06:40:00Z" || fail "the run without the correction must report through its outputs"
+expect_output 'required_failed=true' "a correction that got lost"
+[ "$(sha256_of "$FAKE_GH_ROOT/airac-2026-10-29/cifp_procedures.bin")" = "$corrected" ] || fail "a correction was taken back"
+cp "$scratch/posting" "$FAKE_UPSTREAM/cifp-2026-10-29"
 
 # A failing upcoming build leaves current published and the run green.
 reset_world
