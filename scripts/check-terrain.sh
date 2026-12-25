@@ -33,6 +33,24 @@ grep -q 'gh workflow run airac-pages.yml' "$workflow" || fail "a pinned edition 
 grep -q 'IPFS_PIN_SERVICE_TOKEN: ${{ secrets.FILEBASE_API_TOKEN }}' "$workflow" || fail "the seed must use the Filebase token"
 grep -q 'IPFS_RPC_IMPORT_URL: https://rpc.filebase.io' "$workflow" || fail "the seed must push CARs to Filebase's RPC"
 if grep -q 'IPNS_KEY' "$workflow"; then fail "the terrain workflow must never see an IPNS key"; fi
+# A daily run with nothing pending builds no CLI: `posted` answers before the build, which
+# with everything else that needs the CLI waits on it.
+plan_job="$(sed -n '/^  plan:/,/^  build:/p' "$workflow")"
+grep -n 'publish-terrain.sh posted\|cargo build' <<<"$plan_job" | head -n 1 | grep -q 'posted' \
+    || fail "the plan job must ask whether the posting is pinned before building the CLI"
+for step in 'dtolnay/rust-toolchain' 'Swatinem/rust-cache' 'name: Build flightbag CLI' 'name: Plan the posting'; do
+    # The step's own `if`: its next line, past an `id`, before the next step starts.
+    awk -v s="$step" 'index($0, s) { on = 1; next } on && /^ *id:/ { next } on { print; exit }' <<<"$plan_job" \
+        | grep -qF "if: steps.posted.outputs.pinned != 'true'" \
+        || fail "'$step' must be skipped when the posting is pinned"
+done
+grep -qF "seed: \${{ steps.pending.outputs.seed || steps.posted.outputs.seed }}" <<<"$plan_job" \
+    || fail "a pinned posting must still name the edition to seed, for retention"
+[ "$(grep -B2 -F 'name: flightbag-cli' <<<"$plan_job" | grep -cF "if: steps.pending.outputs.edition != ''")" -eq 1 ] \
+    || fail "the CLI artifact exists only when an edition is pending"
+if sed -n '/^  alarm:/,$p' "$workflow" | grep -q 'flightbag-cli\|FLIGHTBAG_BIN'; then
+    fail "the alarm runs every day and must not need the CLI"
+fi
 if grep -Eq 'gh release|terrain-build|terrain-plan' "$workflow"; then
     fail "terrain build and Release logic belongs in scripts/publish-terrain.sh, not the YAML"
 fi
@@ -101,6 +119,9 @@ packs=(dem-world.pmtiles dem-z4-8-4.pmtiles dem-z4-4-6.pmtiles)
 run_terrain pending || { show; fail "pending failed"; }
 grep -qx 'edition=2026-09-11' "$scratch/run.log" || { show; fail "the posting's day must name the edition"; }
 grep -qx 'seed=2026-09-11' "$scratch/run.log" || { show; fail "pending must name the posting to seed"; }
+run_terrain FLIGHTBAG_BIN=/nonexistent posted || { show; fail "posted must need no CLI"; }
+grep -qx 'seed=2026-09-11' "$scratch/run.log" && grep -qx 'pinned=false' "$scratch/run.log" \
+    || { show; fail "posted must name the posting's day, not pinned yet"; }
 run_terrain TERRAIN_BUDGET_S=0 build 2026-09-11 || { show; fail "a build out of time must end cleanly"; }
 [ -e "$rel/.prerelease" ] || fail "a terrain Release must be a prerelease"
 for f in terrain-plan.json terrain-attribution.json; do [ -f "$rel/$f" ] || fail "$f must be on the Release"; done
@@ -435,7 +456,10 @@ run_terrain NOW_UTC=2026-09-24T23:59:59Z alarm || { show; fail "the alarm must s
 if run_terrain NOW_UTC=2026-09-25T00:00:00Z alarm; then fail "the alarm must fire after two weeks"; fi
 grep -q '::error::terrain 2026-09-11' "$scratch/run.log" || { show; fail "the alarm must name the posting"; }
 mv "$scratch/pinned.held" "$rel/terrain-pinned.json"
-run_terrain NOW_UTC=2026-12-01T00:00:00Z alarm || { show; fail "the alarm must stay quiet once the edition is pinned"; }
+run_terrain FLIGHTBAG_BIN=/nonexistent NOW_UTC=2026-12-01T00:00:00Z alarm \
+    || { show; fail "the alarm must stay quiet once the edition is pinned, without the CLI"; }
+run_terrain FLIGHTBAG_BIN=/nonexistent posted || { show; fail "posted failed"; }
+grep -qx 'pinned=true' "$scratch/run.log" || { show; fail "posted must see the pinned edition"; }
 run_terrain pending || { show; fail "pending failed"; }
 grep -qx 'edition=' "$scratch/run.log" || { show; fail "a pinned edition is not pending"; }
 grep -qx 'seed=2026-09-11' "$scratch/run.log" || { show; fail "a pinned edition is still seeded, for retention"; }
