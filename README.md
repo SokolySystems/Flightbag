@@ -168,3 +168,10 @@ cargo run --release -p maplibre-demo -- headed \
 cargo run --release -p maplibre-demo -- headed \
   --style /path/to/Flightbag/dist/cycles/current/airspace_vfr.json
 ```
+
+## License
+
+Copyright (C) 2026 Fang Luo.
+
+AGPL-3.0-or-later; see [LICENSE](LICENSE). The aeronautical, chart
+and terrain data it fetches keep the terms of their publishers.
