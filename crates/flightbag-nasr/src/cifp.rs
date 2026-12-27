@@ -51,6 +51,10 @@ pub struct CifpCounts {
     pub airways: usize,
     /// Total airway fix sequence records.
     pub airway_fixes: usize,
+    /// Airway fixes left out because the file does not say where they are. The airway is broken
+    /// there.
+    #[serde(default)]
+    pub unplaced_airway_fixes: usize,
     /// Standard Instrument Departures (`PD` / `SID`).
     pub sids: usize,
     /// Standard Terminal Arrivals (`PE` / `STAR`).
@@ -605,23 +609,29 @@ pub fn compile_cifp_bytes(
             let reg = two_bytes(cols(line, 35, 36));
             let sec = cols(line, 37, 38);
             let (kind, pos_opt) = dict.resolve("", &fix_ident, reg, sec);
-            let Some(pos) = pos_opt else {
+            if pos_opt.is_none() {
+                counts.unplaced_airway_fixes = counts.unplaced_airway_fixes.saturating_add(1);
+            }
+            let key = pad_ident_8(&route_ident);
+            let Some(pos) =
+                pos_opt.filter(|&p| bbox_filter.is_none_or(|bbox| point_in_bbox(p, bbox)))
+            else {
+                // The neighbours of a fix that is left out are not each other's neighbours.
+                if let Some(before) = airway_map.get_mut(&key).and_then(|(_, f)| f.last_mut()) {
+                    before.segment_break_after = true;
+                }
                 continue;
             };
-            if let Some(bbox) = bbox_filter
-                && !point_in_bbox(pos, bbox)
-            {
-                continue;
-            }
             observe_coord(pos);
             let course_dist_blank = ascii_trim(cols(line, 71, 78)).is_empty();
             let min_alt_raw = ascii_trim(cols(line, 84, 88));
             let max_alt_raw = ascii_trim(cols(line, 94, 98));
             let min_alt_ft = parse_arinc_altitude_ft(&min_alt_raw);
+            // Set only where the minimum depends on the direction of flight.
+            let min_alt_reverse_ft = parse_arinc_altitude_ft(&ascii_trim(cols(line, 89, 93)));
             let max_alt_ft = parse_arinc_altitude_ft(&max_alt_raw);
             let segment_break_after = min_alt_raw.is_empty() && course_dist_blank;
 
-            let key = pad_ident_8(&route_ident);
             let entry = airway_map
                 .entry(key)
                 .or_insert_with(|| (route_ident, Vec::new()));
@@ -633,6 +643,7 @@ pub fn compile_cifp_bytes(
                 latitude_e6: pos.0,
                 longitude_e6: pos.1,
                 min_alt_ft,
+                min_alt_reverse_ft,
                 max_alt_ft,
                 segment_break_after,
             });
@@ -864,7 +875,9 @@ pub fn encode_cifp_binary(compiled: &CompiledCifp) -> Result<Vec<u8>, CifpCompil
             out.push(u8::from(fx.segment_break_after));
             out.extend_from_slice(&fx.latitude_e6.to_le_bytes());
             out.extend_from_slice(&fx.longitude_e6.to_le_bytes());
-            let min_h = u16::try_from((fx.min_alt_ft / 100).min(65_535)).unwrap_or(u16::MAX);
+            // The row has room for one minimum, in hundreds of feet: the one that is enough in
+            // both directions, rounded up. The maximum is rounded down.
+            let min_h = u16::try_from(fx.min_alt_both_ways_ft().div_ceil(100)).unwrap_or(u16::MAX);
             let max_h = u16::try_from((fx.max_alt_ft / 100).min(65_535)).unwrap_or(u16::MAX);
             out.extend_from_slice(&min_h.to_le_bytes());
             out.extend_from_slice(&max_h.to_le_bytes());
@@ -1284,13 +1297,121 @@ mod tests {
     const LAREW: &str = "SUSAPNKBRDK3 BR    K3002510HO W N46272383W094012075                       E0030           NARLAREW";
     const BURNS: &str = "SUSADB       BR    K3003900HOLW N40391569W091072361                       E0010           NARBURNS";
 
-    fn legs_of(lines: &[&str]) -> Vec<CifpProcedureLeg> {
+    fn compiled_of(lines: &[&str], bbox: Option<GeoBbox>) -> CompiledCifp {
         let file: Vec<String> = std::iter::once(&HEADER)
             .chain(lines)
             .map(|line| format!("{line:<132}"))
             .collect();
-        let compiled =
-            compile_cifp_bytes(file.join("\n").as_bytes(), "2611", None).expect("compile ok");
+        compile_cifp_bytes(file.join("\n").as_bytes(), "2611", bbox).expect("compile ok")
+    }
+
+    /// The minimum and the maximum, in feet, of each airway fix in the binary pack.
+    fn packed_airway_altitudes(compiled: &CompiledCifp) -> Vec<(u32, u32)> {
+        let bin = encode_cifp_binary(compiled).expect("encode ok");
+        let feet = |row: &[u8], at: usize| {
+            u32::from(u16::from_le_bytes([row[at], row[at + 1]])).saturating_mul(100)
+        };
+        bin[48 + 16 * compiled.airways.len()..]
+            .as_chunks::<24>()
+            .0
+            .iter()
+            .take(compiled.counts.airway_fixes)
+            .map(|row| (feet(row, 20), feet(row, 22)))
+            .collect()
+    }
+
+    const COTULLA: &str = "SUSAD        COT   K4011580VTHW N28274300W099070700    N28274300W099070700E0090005222     NARCOTULLA";
+    const SAN_ANTONIO: &str = "SUSAD        SAT   K4011680VTHW N29383800W098274100    N29383800W098274100E0080011602     NARSAN ANTONIO";
+    const SOMER: &str = "SUSAEAENRT   SOMER K40    W     N29091700W098431700                       W0100     NAR           SOMER";
+
+    #[test]
+    fn a_minimum_that_depends_on_the_direction_is_enough_in_both() {
+        // 14 CFR 95.6017: COTULLA to MILET is 4000 NE bound and 2500 SW bound, SOMER to
+        // SAN ANTONIO 3000 N bound and 4000 S bound.
+        let compiled = compiled_of(
+            &[
+                COTULLA,
+                SAN_ANTONIO,
+                SOMER,
+                "SUSAER       V17         0210COT  K4D 0V    OL                        037402330062 040000250017500",
+                "SUSAER       V17         0230SOMERK4EA0E    OL                        009803030100 030000400017500",
+                "SUSAER       V17         0240SAT  K4D 0V    OL                        039601840100 03500     17500",
+            ],
+            None,
+        );
+        let minimums: Vec<_> = compiled.airways[0]
+            .fixes
+            .iter()
+            .map(|f| (f.min_alt_ft, f.min_alt_reverse_ft))
+            .collect();
+        assert_eq!(minimums, [(4_000, 2_500), (3_000, 4_000), (3_500, 0)]);
+        assert_eq!(
+            packed_airway_altitudes(&compiled),
+            [(4_000, 17_500), (4_000, 17_500), (3_500, 17_500)]
+        );
+    }
+
+    #[test]
+    fn a_minimum_is_rounded_up_and_a_maximum_down() {
+        let compiled = compiled_of(
+            &[
+                COTULLA,
+                "SUSAER       V17         0210COT  K4D 0V    OL                        037402330062 01550     17550",
+            ],
+            None,
+        );
+        assert_eq!(packed_airway_altitudes(&compiled), [(1_600, 17_500)]);
+    }
+
+    #[test]
+    fn an_airway_is_broken_where_a_fix_is_left_out() {
+        let airway = [
+            "SUSAER       V17         0210COT  K4D 0V    OL                        037402330062 04000     17500",
+            "SUSAER       V17         0230SOMERK4EA0E    OL                        009803030100 03000     17500",
+            "SUSAER       V17         0240SAT  K4D 0V    OL                        039601840100 03500     17500",
+        ];
+        let breaks = |compiled: &CompiledCifp| -> Vec<(String, bool)> {
+            let fixes = compiled.airways[0].fixes.iter();
+            fixes
+                .map(|f| (f.fix_ident.clone(), f.segment_break_after))
+                .collect()
+        };
+        let expected = [("COT".to_owned(), true), ("SAT".to_owned(), true)];
+
+        // SOMER has no record of its own.
+        let unplaced = compiled_of(
+            &[COTULLA, SAN_ANTONIO, airway[0], airway[1], airway[2]],
+            None,
+        );
+        assert_eq!(breaks(&unplaced), expected);
+        assert_eq!(unplaced.counts.unplaced_airway_fixes, 1);
+        assert!(unplaced.airways[0].expand_inclusive("COT", "SAT").is_none());
+
+        // SOMER lies in a gap of the region that is asked for: a detour of the airway.
+        let detour = SOMER.replace("N29091700W098431700", "N29091700W103431700");
+        let region = GeoBbox {
+            min_lon: -100.0,
+            min_lat: 28.0,
+            max_lon: -98.0,
+            max_lat: 30.0,
+        };
+        let outside = compiled_of(
+            &[
+                COTULLA,
+                SAN_ANTONIO,
+                &detour,
+                airway[0],
+                airway[1],
+                airway[2],
+            ],
+            Some(region),
+        );
+        assert_eq!(breaks(&outside), expected);
+        assert_eq!(outside.counts.unplaced_airway_fixes, 0);
+    }
+
+    fn legs_of(lines: &[&str]) -> Vec<CifpProcedureLeg> {
+        let compiled = compiled_of(lines, None);
         let procedures = compiled.procedures.into_iter();
         let transitions = procedures.flat_map(|procedure| procedure.transitions);
         transitions.flat_map(|transition| transition.legs).collect()

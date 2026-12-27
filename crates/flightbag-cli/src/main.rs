@@ -771,6 +771,12 @@ fn run_build_cifp(
     if bbox_filter.is_none() && !skip_qa_floors {
         verify_national_cifp_qa_floors(&compiled.counts)?;
     }
+    if compiled.counts.unplaced_airway_fixes > 0 {
+        eprintln!(
+            "==> WARNING: {} airway fixes have no place in the file; their airways are broken there",
+            compiled.counts.unplaced_airway_fixes
+        );
+    }
 
     let bin_path = out_dir.join("cifp_procedures.bin");
     let manifest_path = out_dir.join("cifp_faa_cifp.json");

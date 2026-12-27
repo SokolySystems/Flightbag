@@ -143,6 +143,7 @@ fn cifp_airway_expansion_respects_segment_breaks_and_procedure_seam_dedup() {
         latitude_e6: 40_000_000,
         longitude_e6: -74_000_000,
         min_alt_ft: if brk { 0 } else { 3_000 },
+        min_alt_reverse_ft: 0,
         max_alt_ft: 17_500,
         segment_break_after: brk,
     };

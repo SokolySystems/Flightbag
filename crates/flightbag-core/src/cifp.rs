@@ -218,13 +218,24 @@ pub struct CifpAirwayFix {
     pub latitude_e6: i32,
     /// WGS-84 longitude in micro-degrees (`deg * 1_000_000`).
     pub longitude_e6: i32,
-    /// Minimum enroute altitude (`MEA`) outbound from this fix in feet (`0` when unspecified).
+    /// Minimum enroute altitude (`MEA`) outbound from this fix in feet (`0` when unspecified),
+    /// flown in the order of the fixes.
     pub min_alt_ft: u32,
+    /// The minimum of the same segment flown against the order of the fixes, where the authority
+    /// publishes one per direction; `0` when [`Self::min_alt_ft`] holds both ways.
+    pub min_alt_reverse_ft: u32,
     /// Maximum authorized altitude (`MAA`) outbound from this fix in feet (`0` when unspecified).
     pub max_alt_ft: u32,
     /// `true` when the airway terminates or breaks into a disconnected regional segment after this fix
     /// (e.g. Hawaii `V3` ending at `PARIS` before East Coast `V3` begins at `EYW`).
     pub segment_break_after: bool,
+}
+
+impl CifpAirwayFix {
+    /// The minimum altitude that is enough in both directions of the segment after this fix.
+    pub fn min_alt_both_ways_ft(&self) -> u32 {
+        self.min_alt_ft.max(self.min_alt_reverse_ft)
+    }
 }
 
 /// Compiled enroute airway (`V`, `J`, `T`, `Q`, or ATS route) with ordered fixes.
