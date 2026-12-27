@@ -56,6 +56,11 @@ cargo run --release -p flightbag-cli -- build-nasr \
   --out-dir dist/cycles/current
 ```
 
+`build-cifp` takes the same options. It writes `cifp_procedures.bin` (`FBCIFP01`), which is
+published, and beside it `cifp_legs.bin` (`FBCIFP02`), which is not. The second has what a
+procedure leg is flown by: course, turn direction, length, arc, recommended navaid, RNP and
+vertical angle. Its layout is described in `crates/flightbag-nasr/src/cifp/legs.rs`.
+
 ## Publishing Editions (GitHub Releases + GitHub Pages + IPFS)
 
 `.github/workflows/airac-pages.yml` runs `scripts/publish-editions.sh` every three hours, three

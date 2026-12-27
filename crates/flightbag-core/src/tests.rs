@@ -130,9 +130,9 @@ fn airspace_volume_contracts_and_vertical_limits() {
 #[test]
 fn cifp_airway_expansion_respects_segment_breaks_and_procedure_seam_dedup() {
     use crate::{
-        AirwayRouteClass, AltitudeConstraintKind, CifpAirway, CifpAirwayFix, CifpProcedure,
-        CifpProcedureLeg, CifpTransition, CifpWaypointKind, PathTerminator, ProcedureKind,
-        ProcedurePhase,
+        AirwayRouteClass, AltitudeConstraintKind, CifpAirway, CifpAirwayFix, CifpLegGuidance,
+        CifpProcedure, CifpProcedureLeg, CifpTransition, CifpWaypointKind, PathTerminator,
+        ProcedureKind, ProcedurePhase,
     };
 
     let fix = |seq: u16, id: &str, brk: bool| CifpAirwayFix {
@@ -143,6 +143,7 @@ fn cifp_airway_expansion_respects_segment_breaks_and_procedure_seam_dedup() {
         latitude_e6: 40_000_000,
         longitude_e6: -74_000_000,
         min_alt_ft: if brk { 0 } else { 3_000 },
+        min_alt_reverse_ft: 0,
         max_alt_ft: 17_500,
         segment_break_after: brk,
     };
@@ -184,6 +185,7 @@ fn cifp_airway_expansion_respects_segment_breaks_and_procedure_seam_dedup() {
         is_iaf: false,
         is_faf: false,
         is_mapt: false,
+        guidance: CifpLegGuidance::default(),
     };
     let r22 = CifpProcedure {
         airport_ident: String::from("N51"),

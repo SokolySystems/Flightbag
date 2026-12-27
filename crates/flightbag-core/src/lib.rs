@@ -48,9 +48,10 @@ pub use airspace::{
     ControlledAirspaceClass, ControlledLocalType, METRES_PER_FOOT, SuaKind, VerticalLimit,
 };
 pub use cifp::{
-    AirwayRouteClass, AltitudeConstraintKind, CifpAirway, CifpAirwayFix, CifpProcedure,
-    CifpProcedureLeg, CifpTransition, CifpWaypointKind, PathTerminator, ProcedureKind,
-    ProcedurePhase,
+    AirwayRouteClass, AltitudeConstraintKind, CifpAirway, CifpAirwayFix, CifpLegArc,
+    CifpLegGuidance, CifpLegNavaid, CifpProcedure, CifpProcedureLeg, CifpTransition,
+    CifpWaypointKind, LegLength, PathTerminator, ProcedureKind, ProcedurePhase,
+    SpeedConstraintKind, TurnDirection,
 };
 pub use comms::{
     AgencyFreqSite, CommFrequencyRecord, CommFrequencyRole, CommIndex, FBCOMM01_MAGIC,

@@ -19,6 +19,10 @@ use crate::corrections::{Correction, correction_of};
 use crate::cycles::ResolvedCycle;
 use crate::fetch::{FetchError, NasrArchiveFingerprint, Transport};
 
+pub mod legs;
+
+use legs::read_leg_guidance;
+
 /// Official FAA 28-day CIFP publication base directory.
 pub const CIFP_BASE_URL: &str = "https://aeronav.faa.gov/Upload_313-d/cifp";
 
@@ -51,6 +55,10 @@ pub struct CifpCounts {
     pub airways: usize,
     /// Total airway fix sequence records.
     pub airway_fixes: usize,
+    /// Airway fixes left out because the file does not say where they are. The airway is broken
+    /// there.
+    #[serde(default)]
+    pub unplaced_airway_fixes: usize,
     /// Standard Instrument Departures (`PD` / `SID`).
     pub sids: usize,
     /// Standard Terminal Arrivals (`PE` / `STAR`).
@@ -59,6 +67,16 @@ pub struct CifpCounts {
     pub approaches: usize,
     /// Total primary procedure legs across `PD`, `PE`, and `PF`.
     pub procedure_legs: usize,
+    /// Altitudes of airways and legs that the file states and the pack leaves out: those below
+    /// sea level, and any that cannot be read. An altitude the file calls unknown is not one.
+    #[serde(default)]
+    pub unstored_altitudes: usize,
+    /// Localizers (`PI`).
+    #[serde(default)]
+    pub localizers: usize,
+    /// Fields of procedure legs, such as courses and lengths, that are neither blank nor readable.
+    #[serde(default)]
+    pub unread_leg_fields: usize,
 }
 
 /// Complete compiled CIFP airway and terminal procedure dataset for one 28-day AIRAC cycle.
@@ -386,6 +404,7 @@ struct FixDictionary {
     enroute_waypoints: BTreeMap<([u8; 2], String), (i32, i32)>,
     vhf_navaids: BTreeMap<([u8; 2], String), (i32, i32)>,
     enroute_ndbs: BTreeMap<([u8; 2], String), (i32, i32)>,
+    localizers: BTreeMap<(String, String), (i32, i32)>,
 }
 
 impl FixDictionary {
@@ -432,6 +451,24 @@ impl FixDictionary {
             ),
             _ => (CifpWaypointKind::EnrouteWaypoint, None),
         }
+    }
+
+    /// Like [`Self::resolve`], for a recommended navaid, which may be a localizer.
+    fn resolve_navaid(
+        &self,
+        airport_ctx: &str,
+        ident: &str,
+        region: [u8; 2],
+        sec: &[u8],
+    ) -> (CifpWaypointKind, Option<(i32, i32)>) {
+        if sec != b"PI" {
+            return self.resolve(airport_ctx, ident, region, sec);
+        }
+        let key = (airport_ctx.to_owned(), ident.to_owned());
+        (
+            CifpWaypointKind::Localizer,
+            self.localizers.get(&key).copied(),
+        )
     }
 }
 
@@ -520,6 +557,17 @@ pub fn compile_cifp_bytes(
                         counts.terminal_waypoints = counts.terminal_waypoints.saturating_add(1);
                     }
                 }
+                Some(b'I') => {
+                    let apt = ascii_trim(cols(line, 7, 10));
+                    let ident = ascii_trim(cols(line, 14, 17));
+                    if !apt.is_empty()
+                        && !ident.is_empty()
+                        && let Some(pos) = parse_lat_lon_e6(cols(line, 33, 41), cols(line, 42, 51))
+                    {
+                        dict.localizers.insert((apt, ident), pos);
+                        counts.localizers = counts.localizers.saturating_add(1);
+                    }
+                }
                 _ => {}
             },
             Some(b'E') if col_byte(line, 6) == Some(b'A') => {
@@ -595,6 +643,17 @@ pub fn compile_cifp_bytes(
             continue;
         }
 
+        let altitude_fields: &[(usize, usize)] = match (cols(line, 5, 6), col_byte(line, 13)) {
+            (b"ER", _) => &[(84, 88), (89, 93), (94, 98)],
+            ([b'P', _], Some(b'D'..=b'F')) => &[(85, 89), (90, 94)],
+            _ => &[],
+        };
+        let unstored = altitude_fields
+            .iter()
+            .filter(|&&(from, to)| !is_storable_altitude(&ascii_trim(cols(line, from, to))))
+            .count();
+        counts.unstored_altitudes = counts.unstored_altitudes.saturating_add(unstored);
+
         if cols(line, 5, 6) == b"ER" {
             let route_ident = ascii_trim(cols(line, 14, 18));
             let fix_ident = ascii_trim(cols(line, 30, 34));
@@ -605,23 +664,29 @@ pub fn compile_cifp_bytes(
             let reg = two_bytes(cols(line, 35, 36));
             let sec = cols(line, 37, 38);
             let (kind, pos_opt) = dict.resolve("", &fix_ident, reg, sec);
-            let Some(pos) = pos_opt else {
+            if pos_opt.is_none() {
+                counts.unplaced_airway_fixes = counts.unplaced_airway_fixes.saturating_add(1);
+            }
+            let key = pad_ident_8(&route_ident);
+            let Some(pos) =
+                pos_opt.filter(|&p| bbox_filter.is_none_or(|bbox| point_in_bbox(p, bbox)))
+            else {
+                // The neighbours of a fix that is left out are not each other's neighbours.
+                if let Some(before) = airway_map.get_mut(&key).and_then(|(_, f)| f.last_mut()) {
+                    before.segment_break_after = true;
+                }
                 continue;
             };
-            if let Some(bbox) = bbox_filter
-                && !point_in_bbox(pos, bbox)
-            {
-                continue;
-            }
             observe_coord(pos);
             let course_dist_blank = ascii_trim(cols(line, 71, 78)).is_empty();
             let min_alt_raw = ascii_trim(cols(line, 84, 88));
             let max_alt_raw = ascii_trim(cols(line, 94, 98));
             let min_alt_ft = parse_arinc_altitude_ft(&min_alt_raw);
+            // Set only where the minimum depends on the direction of flight.
+            let min_alt_reverse_ft = parse_arinc_altitude_ft(&ascii_trim(cols(line, 89, 93)));
             let max_alt_ft = parse_arinc_altitude_ft(&max_alt_raw);
             let segment_break_after = min_alt_raw.is_empty() && course_dist_blank;
 
-            let key = pad_ident_8(&route_ident);
             let entry = airway_map
                 .entry(key)
                 .or_insert_with(|| (route_ident, Vec::new()));
@@ -633,6 +698,7 @@ pub fn compile_cifp_bytes(
                 latitude_e6: pos.0,
                 longitude_e6: pos.1,
                 min_alt_ft,
+                min_alt_reverse_ft,
                 max_alt_ft,
                 segment_break_after,
             });
@@ -679,8 +745,11 @@ pub fn compile_cifp_bytes(
             let alt_desc = col_byte(line, 83).unwrap_or(b' ');
             let alt1_ft = parse_arinc_altitude_ft(&ascii_trim(cols(line, 85, 89)));
             let alt2_ft = parse_arinc_altitude_ft(&ascii_trim(cols(line, 90, 94)));
-            let alt_constraint = classify_alt_constraint(alt_desc, alt1_ft, alt2_ft);
+            let (alt_constraint, alt1_ft, alt2_ft) =
+                classify_alt_constraint(alt_desc, alt1_ft, alt2_ft);
             let speed_limit_kt = parse_u16_ascii(cols(line, 100, 102));
+            let (guidance, unread) = read_leg_guidance(line, &airport_ident, &dict);
+            counts.unread_leg_fields = counts.unread_leg_fields.saturating_add(unread);
 
             let pkey: ProcKey = (
                 pad_ident_8(&airport_ident),
@@ -737,6 +806,7 @@ pub fn compile_cifp_bytes(
                     is_iaf,
                     is_faf,
                     is_mapt,
+                    guidance,
                 });
                 counts.procedure_legs = counts.procedure_legs.saturating_add(1);
             }
@@ -787,60 +857,47 @@ pub fn compile_cifp_bytes(
     })
 }
 
-/// Encodes `compiled` into a deterministic `FBCIFP01` binary image (`cifp_procedures.bin`).
-///
-/// # Errors
-///
-/// Returns [`CifpCompileError::Encode`] if any table exceeds `u32` or `u16` format bounds.
-pub fn encode_cifp_binary(compiled: &CompiledCifp) -> Result<Vec<u8>, CifpCompileError> {
-    let airway_count = u32::try_from(compiled.airways.len())
-        .map_err(|_| CifpCompileError::Encode("airway_count overflow".into()))?;
-    let total_awy_fixes: usize = compiled.airways.iter().map(|a| a.fixes.len()).sum();
-    let airway_fix_count = u32::try_from(total_awy_fixes)
-        .map_err(|_| CifpCompileError::Encode("airway_fix_count overflow".into()))?;
-
-    let procedure_count = u32::try_from(compiled.procedures.len())
-        .map_err(|_| CifpCompileError::Encode("procedure_count overflow".into()))?;
-    let total_transitions: usize = compiled
-        .procedures
-        .iter()
-        .map(|p| p.transitions.len())
-        .sum();
-    let transition_count = u32::try_from(total_transitions)
-        .map_err(|_| CifpCompileError::Encode("transition_count overflow".into()))?;
-    let total_legs: usize = compiled
-        .procedures
-        .iter()
-        .flat_map(|p| p.transitions.iter())
-        .map(|t| t.legs.len())
-        .sum();
-    let leg_count = u32::try_from(total_legs)
-        .map_err(|_| CifpCompileError::Encode("leg_count overflow".into()))?;
-
-    let total_bytes = 48_usize
-        .saturating_add(compiled.airways.len().saturating_mul(16))
-        .saturating_add(total_awy_fixes.saturating_mul(24))
-        .saturating_add(compiled.procedures.len().saturating_mul(24))
-        .saturating_add(total_transitions.saturating_mul(16))
-        .saturating_add(total_legs.saturating_mul(32));
-
-    let mut out = Vec::with_capacity(total_bytes);
-
-    // Header (`48` bytes).
-    out.extend_from_slice(&FBCIFP01_MAGIC);
-    out.extend_from_slice(&FBCIFP01_VERSION.to_le_bytes());
+/// Writes the header (`48` bytes) of a pack with the row counts of its five tables.
+fn encode_header(
+    out: &mut Vec<u8>,
+    compiled: &CompiledCifp,
+    magic: [u8; 8],
+    version: u32,
+) -> Result<(), CifpCompileError> {
+    let transitions = || compiled.procedures.iter().flat_map(|p| &p.transitions);
+    let rows = [
+        ("airway", compiled.airways.len()),
+        (
+            "airway_fix",
+            compiled.airways.iter().map(|a| a.fixes.len()).sum(),
+        ),
+        ("procedure", compiled.procedures.len()),
+        ("transition", transitions().count()),
+        ("leg", transitions().map(|t| t.legs.len()).sum()),
+    ];
+    out.extend_from_slice(&magic);
+    out.extend_from_slice(&version.to_le_bytes());
     let mut airac_4 = [b'0'; 4];
     for (dst, src) in airac_4.iter_mut().zip(compiled.airac_code.bytes()) {
         *dst = src;
     }
     out.extend_from_slice(&airac_4);
-    out.extend_from_slice(&airway_count.to_le_bytes());
-    out.extend_from_slice(&airway_fix_count.to_le_bytes());
-    out.extend_from_slice(&procedure_count.to_le_bytes());
-    out.extend_from_slice(&transition_count.to_le_bytes());
-    out.extend_from_slice(&leg_count.to_le_bytes());
+    for (table, count) in rows {
+        let count = u32::try_from(count)
+            .map_err(|_| CifpCompileError::Encode(format!("{table}_count overflow")))?;
+        out.extend_from_slice(&count.to_le_bytes());
+    }
     out.extend_from_slice(&[0_u8; 12]);
+    Ok(())
+}
 
+/// Writes the tables before the legs. The packs differ only in their airway fixes, whose rows
+/// `encode_fix` writes.
+fn encode_index_tables(
+    out: &mut Vec<u8>,
+    compiled: &CompiledCifp,
+    encode_fix: impl Fn(&mut Vec<u8>, &CifpAirwayFix) -> Result<(), CifpCompileError>,
+) -> Result<(), CifpCompileError> {
     // Table 1: Airways (`16` bytes each).
     let mut next_awy_fix_idx: u32 = 0;
     for awy in &compiled.airways {
@@ -855,20 +912,9 @@ pub fn encode_cifp_binary(compiled: &CompiledCifp) -> Result<Vec<u8>, CifpCompil
         next_awy_fix_idx = next_awy_fix_idx.saturating_add(u32::from(fix_cnt));
     }
 
-    // Table 2: Airway Fixes (`24` bytes each).
-    for awy in &compiled.airways {
-        for fx in &awy.fixes {
-            out.extend_from_slice(&pad_ident_8(&fx.fix_ident));
-            out.extend_from_slice(&fx.icao_region);
-            out.push(fx.kind.code());
-            out.push(u8::from(fx.segment_break_after));
-            out.extend_from_slice(&fx.latitude_e6.to_le_bytes());
-            out.extend_from_slice(&fx.longitude_e6.to_le_bytes());
-            let min_h = u16::try_from((fx.min_alt_ft / 100).min(65_535)).unwrap_or(u16::MAX);
-            let max_h = u16::try_from((fx.max_alt_ft / 100).min(65_535)).unwrap_or(u16::MAX);
-            out.extend_from_slice(&min_h.to_le_bytes());
-            out.extend_from_slice(&max_h.to_le_bytes());
-        }
+    // Table 2: Airway Fixes.
+    for fix in compiled.airways.iter().flat_map(|a| &a.fixes) {
+        encode_fix(out, fix)?;
     }
 
     // Table 3: Procedures (`24` bytes each).
@@ -907,6 +953,35 @@ pub fn encode_cifp_binary(compiled: &CompiledCifp) -> Result<Vec<u8>, CifpCompil
             next_leg_idx = next_leg_idx.saturating_add(u32::from(lg_cnt));
         }
     }
+    Ok(())
+}
+
+/// Writes one airway fix of `FBCIFP01` (`24` bytes).
+fn encode_airway_fix(out: &mut Vec<u8>, fx: &CifpAirwayFix) -> Result<(), CifpCompileError> {
+    out.extend_from_slice(&pad_ident_8(&fx.fix_ident));
+    out.extend_from_slice(&fx.icao_region);
+    out.push(fx.kind.code());
+    out.push(u8::from(fx.segment_break_after));
+    out.extend_from_slice(&fx.latitude_e6.to_le_bytes());
+    out.extend_from_slice(&fx.longitude_e6.to_le_bytes());
+    // The row has room for one minimum, in hundreds of feet: the one that is enough in
+    // both directions, rounded up. The maximum is rounded down.
+    let min_h = u16::try_from(fx.min_alt_both_ways_ft().div_ceil(100)).unwrap_or(u16::MAX);
+    let max_h = u16::try_from((fx.max_alt_ft / 100).min(65_535)).unwrap_or(u16::MAX);
+    out.extend_from_slice(&min_h.to_le_bytes());
+    out.extend_from_slice(&max_h.to_le_bytes());
+    Ok(())
+}
+
+/// Encodes `compiled` into a deterministic `FBCIFP01` binary image (`cifp_procedures.bin`).
+///
+/// # Errors
+///
+/// Returns [`CifpCompileError::Encode`] if any table exceeds `u32` or `u16` format bounds.
+pub fn encode_cifp_binary(compiled: &CompiledCifp) -> Result<Vec<u8>, CifpCompileError> {
+    let mut out = Vec::new();
+    encode_header(&mut out, compiled, FBCIFP01_MAGIC, FBCIFP01_VERSION)?;
+    encode_index_tables(&mut out, compiled, encode_airway_fix)?;
 
     // Table 5: Procedure Legs (`32` bytes each).
     for proc_item in &compiled.procedures {
@@ -946,6 +1021,30 @@ pub fn encode_cifp_binary(compiled: &CompiledCifp) -> Result<Vec<u8>, CifpCompil
     Ok(out)
 }
 
+/// Writes `bytes` to `path` in one step and their SHA-256 to `<path>.sha256`, and returns the file
+/// name and the digest.
+fn write_with_digest(path: &Path, bytes: &[u8]) -> Result<(String, String), CifpCompileError> {
+    let io_error = |path: &Path| {
+        let path = path.to_path_buf();
+        move |source| CifpCompileError::Io { path, source }
+    };
+    let filename = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .ok_or_else(|| CifpCompileError::Encode(format!("{} names no file", path.display())))?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(io_error(parent))?;
+    }
+    let part = path.with_file_name(format!("{filename}.part"));
+    fs::write(&part, bytes).map_err(io_error(&part))?;
+    fs::rename(&part, path).map_err(io_error(path))?;
+
+    let sha256_hex = flightbag_core::lower_hex(&Sha256::digest(bytes));
+    let sidecar = path.with_file_name(format!("{filename}.sha256"));
+    fs::write(&sidecar, format!("{sha256_hex}  {filename}\n")).map_err(io_error(&sidecar))?;
+    Ok((filename, sha256_hex))
+}
+
 /// Writes `cifp_procedures.bin`, `cifp_procedures.bin.sha256`, and `cifp_faa_cifp.json`, returning
 /// validated [`EditionManifest`] and [`PublishedCifpManifest`] records.
 ///
@@ -961,35 +1060,7 @@ pub fn write_cifp_pack(
 ) -> Result<(EditionManifest, PublishedCifpManifest), CifpCompileError> {
     let bin_bytes = encode_cifp_binary(compiled)?;
     let size_bytes = bin_bytes.len() as u64;
-    let sha256_hex = flightbag_core::lower_hex(&Sha256::digest(&bin_bytes));
-
-    if let Some(parent) = bin_path.parent() {
-        fs::create_dir_all(parent).map_err(|source| CifpCompileError::Io {
-            path: parent.to_path_buf(),
-            source,
-        })?;
-    }
-    let part = bin_path.with_extension("bin.part");
-    fs::write(&part, &bin_bytes).map_err(|source| CifpCompileError::Io {
-        path: part.clone(),
-        source,
-    })?;
-    fs::rename(&part, bin_path).map_err(|source| CifpCompileError::Io {
-        path: bin_path.to_path_buf(),
-        source,
-    })?;
-
-    let bin_filename = bin_path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "cifp_procedures.bin".to_owned());
-    let sidecar_path = bin_path.with_file_name(format!("{bin_filename}.sha256"));
-    fs::write(&sidecar_path, format!("{sha256_hex}  {bin_filename}\n")).map_err(|source| {
-        CifpCompileError::Io {
-            path: sidecar_path,
-            source,
-        }
-    })?;
+    let (bin_filename, sha256_hex) = write_with_digest(bin_path, &bin_bytes)?;
 
     let cifp_digest = SourceDigest::new(
         AuthoritySource::FaaCifpArinc424,
@@ -1084,7 +1155,11 @@ fn two_bytes(raw: &[u8]) -> [u8; 2] {
 }
 
 fn pad_ident_8(ident: &str) -> [u8; 8] {
-    let mut out = [0_u8; 8];
+    pad_ident(ident)
+}
+
+fn pad_ident<const N: usize>(ident: &str) -> [u8; N] {
+    let mut out = [0_u8; N];
     for (dst, src) in out.iter_mut().zip(ident.bytes()) {
         *dst = src.to_ascii_uppercase();
     }
@@ -1106,16 +1181,35 @@ fn parse_arinc_altitude_ft(trimmed: &str) -> u32 {
     trimmed.parse::<u32>().unwrap_or(0)
 }
 
-fn classify_alt_constraint(alt_desc: u8, alt1_ft: u32, alt2_ft: u32) -> AltitudeConstraintKind {
-    if alt1_ft == 0 {
-        return AltitudeConstraintKind::None;
+/// Whether [`parse_arinc_altitude_ft`] keeps what a field says. Blank and `UNKNN` say nothing.
+fn is_storable_altitude(trimmed: &str) -> bool {
+    let digits = trimmed.strip_prefix("FL").map_or(trimmed, str::trim);
+    trimmed.is_empty() || trimmed == "UNKNN" || digits.parse::<u32>().is_ok()
+}
+
+/// Reads the ARINC 424 altitude description (5.29) of a leg together with its two altitudes, and
+/// returns the constraint with the altitudes in the order [`CifpProcedureLeg`] gives them.
+fn classify_alt_constraint(
+    alt_desc: u8,
+    alt1_ft: u32,
+    alt2_ft: u32,
+) -> (AltitudeConstraintKind, u32, u32) {
+    // `C` is the one description whose limit stands in the second field.
+    if alt_desc == b'C' {
+        return if alt2_ft == 0 {
+            (AltitudeConstraintKind::None, alt1_ft, 0)
+        } else {
+            (AltitudeConstraintKind::AtOrAbove, alt2_ft, 0)
+        };
     }
-    match alt_desc {
-        b'+' => AltitudeConstraintKind::AtOrAbove,
-        b'-' => AltitudeConstraintKind::AtOrBelow,
+    let kind = match alt_desc {
+        _ if alt1_ft == 0 => AltitudeConstraintKind::None,
+        b'+' | b'H' | b'J' | b'V' => AltitudeConstraintKind::AtOrAbove,
+        b'-' | b'Y' => AltitudeConstraintKind::AtOrBelow,
         b'B' if alt2_ft > 0 => AltitudeConstraintKind::Between,
         _ => AltitudeConstraintKind::At,
-    }
+    };
+    (kind, alt1_ft, alt2_ft)
 }
 
 fn classify_phase(kind: ProcedureKind, route_type: u8, transition_ident: &str) -> ProcedurePhase {
@@ -1284,13 +1378,121 @@ mod tests {
     const LAREW: &str = "SUSAPNKBRDK3 BR    K3002510HO W N46272383W094012075                       E0030           NARLAREW";
     const BURNS: &str = "SUSADB       BR    K3003900HOLW N40391569W091072361                       E0010           NARBURNS";
 
-    fn legs_of(lines: &[&str]) -> Vec<CifpProcedureLeg> {
+    fn compiled_of(lines: &[&str], bbox: Option<GeoBbox>) -> CompiledCifp {
         let file: Vec<String> = std::iter::once(&HEADER)
             .chain(lines)
             .map(|line| format!("{line:<132}"))
             .collect();
-        let compiled =
-            compile_cifp_bytes(file.join("\n").as_bytes(), "2611", None).expect("compile ok");
+        compile_cifp_bytes(file.join("\n").as_bytes(), "2611", bbox).expect("compile ok")
+    }
+
+    /// The minimum and the maximum, in feet, of each airway fix in the binary pack.
+    fn packed_airway_altitudes(compiled: &CompiledCifp) -> Vec<(u32, u32)> {
+        let bin = encode_cifp_binary(compiled).expect("encode ok");
+        let feet = |row: &[u8], at: usize| {
+            u32::from(u16::from_le_bytes([row[at], row[at + 1]])).saturating_mul(100)
+        };
+        bin[48 + 16 * compiled.airways.len()..]
+            .as_chunks::<24>()
+            .0
+            .iter()
+            .take(compiled.counts.airway_fixes)
+            .map(|row| (feet(row, 20), feet(row, 22)))
+            .collect()
+    }
+
+    const COTULLA: &str = "SUSAD        COT   K4011580VTHW N28274300W099070700    N28274300W099070700E0090005222     NARCOTULLA";
+    const SAN_ANTONIO: &str = "SUSAD        SAT   K4011680VTHW N29383800W098274100    N29383800W098274100E0080011602     NARSAN ANTONIO";
+    const SOMER: &str = "SUSAEAENRT   SOMER K40    W     N29091700W098431700                       W0100     NAR           SOMER";
+
+    #[test]
+    fn a_minimum_that_depends_on_the_direction_is_enough_in_both() {
+        // 14 CFR 95.6017: COTULLA to MILET is 4000 NE bound and 2500 SW bound, SOMER to
+        // SAN ANTONIO 3000 N bound and 4000 S bound.
+        let compiled = compiled_of(
+            &[
+                COTULLA,
+                SAN_ANTONIO,
+                SOMER,
+                "SUSAER       V17         0210COT  K4D 0V    OL                        037402330062 040000250017500",
+                "SUSAER       V17         0230SOMERK4EA0E    OL                        009803030100 030000400017500",
+                "SUSAER       V17         0240SAT  K4D 0V    OL                        039601840100 03500     17500",
+            ],
+            None,
+        );
+        let minimums: Vec<_> = compiled.airways[0]
+            .fixes
+            .iter()
+            .map(|f| (f.min_alt_ft, f.min_alt_reverse_ft))
+            .collect();
+        assert_eq!(minimums, [(4_000, 2_500), (3_000, 4_000), (3_500, 0)]);
+        assert_eq!(
+            packed_airway_altitudes(&compiled),
+            [(4_000, 17_500), (4_000, 17_500), (3_500, 17_500)]
+        );
+    }
+
+    #[test]
+    fn a_minimum_is_rounded_up_and_a_maximum_down() {
+        let compiled = compiled_of(
+            &[
+                COTULLA,
+                "SUSAER       V17         0210COT  K4D 0V    OL                        037402330062 01550     17550",
+            ],
+            None,
+        );
+        assert_eq!(packed_airway_altitudes(&compiled), [(1_600, 17_500)]);
+    }
+
+    #[test]
+    fn an_airway_is_broken_where_a_fix_is_left_out() {
+        let airway = [
+            "SUSAER       V17         0210COT  K4D 0V    OL                        037402330062 04000     17500",
+            "SUSAER       V17         0230SOMERK4EA0E    OL                        009803030100 03000     17500",
+            "SUSAER       V17         0240SAT  K4D 0V    OL                        039601840100 03500     17500",
+        ];
+        let breaks = |compiled: &CompiledCifp| -> Vec<(String, bool)> {
+            let fixes = compiled.airways[0].fixes.iter();
+            fixes
+                .map(|f| (f.fix_ident.clone(), f.segment_break_after))
+                .collect()
+        };
+        let expected = [("COT".to_owned(), true), ("SAT".to_owned(), true)];
+
+        // SOMER has no record of its own.
+        let unplaced = compiled_of(
+            &[COTULLA, SAN_ANTONIO, airway[0], airway[1], airway[2]],
+            None,
+        );
+        assert_eq!(breaks(&unplaced), expected);
+        assert_eq!(unplaced.counts.unplaced_airway_fixes, 1);
+        assert!(unplaced.airways[0].expand_inclusive("COT", "SAT").is_none());
+
+        // SOMER lies in a gap of the region that is asked for: a detour of the airway.
+        let detour = SOMER.replace("N29091700W098431700", "N29091700W103431700");
+        let region = GeoBbox {
+            min_lon: -100.0,
+            min_lat: 28.0,
+            max_lon: -98.0,
+            max_lat: 30.0,
+        };
+        let outside = compiled_of(
+            &[
+                COTULLA,
+                SAN_ANTONIO,
+                &detour,
+                airway[0],
+                airway[1],
+                airway[2],
+            ],
+            Some(region),
+        );
+        assert_eq!(breaks(&outside), expected);
+        assert_eq!(outside.counts.unplaced_airway_fixes, 0);
+    }
+
+    fn legs_of(lines: &[&str]) -> Vec<CifpProcedureLeg> {
+        let compiled = compiled_of(lines, None);
         let procedures = compiled.procedures.into_iter();
         let transitions = procedures.flat_map(|procedure| procedure.transitions);
         transitions.flat_map(|transition| transition.legs).collect()
@@ -1354,5 +1556,53 @@ mod tests {
         for leg in legs {
             assert!(!leg.has_coordinates, "{} has a place", leg.fix_ident);
         }
+    }
+
+    #[test]
+    fn an_altitude_description_says_which_altitude_limits_and_how() {
+        use AltitudeConstraintKind::{At, AtOrAbove, AtOrBelow, Between, None as Unlimited};
+
+        let read = |desc: char, first: &str, second: &str| {
+            let head = "SUSAP KBKFK2FI14   I      020FIXESK2PC0E  F    CF";
+            let leg = format!("{head:<82}{desc} {first:<5}{second:<5}");
+            let legs = legs_of(&[&leg]);
+            (legs[0].alt_constraint, legs[0].alt1_ft, legs[0].alt2_ft)
+        };
+        for (desc, kind) in [
+            (' ', At),
+            ('@', At),
+            ('G', At),
+            ('I', At),
+            ('X', At),
+            ('+', AtOrAbove),
+            ('H', AtOrAbove),
+            ('J', AtOrAbove),
+            ('V', AtOrAbove),
+            ('-', AtOrBelow),
+            ('Y', AtOrBelow),
+            ('B', Between),
+        ] {
+            assert_eq!(read(desc, "05000", "04000"), (kind, 5_000, 4_000), "{desc}");
+            assert_eq!(read(desc, "", "").0, Unlimited, "{desc} without altitudes");
+        }
+        assert_eq!(read('C', "", "04000"), (AtOrAbove, 4_000, 0));
+        assert_eq!(read('C', "05000", "04000"), (AtOrAbove, 4_000, 0));
+        assert_eq!(read('-', "FL360", ""), (AtOrBelow, 36_000, 0));
+    }
+
+    #[test]
+    fn an_altitude_that_is_left_out_is_counted() {
+        let head = "SUSAP KTRMK2FR30   R      030RW30 K2PG0GY M 031TF";
+        let count = |altitudes: &str| {
+            let leg = format!("{:<132}", format!("{head:<84}{altitudes}"));
+            let file = format!("{HEADER:<132}\n{leg}");
+            let compiled = compile_cifp_bytes(file.as_bytes(), "2611", None).expect("compile ok");
+            compiled.counts.unstored_altitudes
+        };
+        assert_eq!(count("-0086"), 1);
+        assert_eq!(count("0A00001800"), 1);
+        assert_eq!(count("FL18001800"), 0);
+        assert_eq!(count("UNKNN"), 0);
+        assert_eq!(count(""), 0);
     }
 }
