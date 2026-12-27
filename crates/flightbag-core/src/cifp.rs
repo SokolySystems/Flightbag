@@ -144,11 +144,15 @@ impl ProcedurePhase {
 pub enum AltitudeConstraintKind {
     /// No published altitude constraint.
     None = 0,
-    /// Cross at exact altitude `alt1_ft` (`blank` / `@`).
+    /// Cross at exact altitude `alt1_ft` (`blank` / `@`; `G`, `I` and `X`, with the altitude on
+    /// the glide slope or vertical path in `alt2_ft`).
     At = 1,
-    /// Cross at or above `alt1_ft` (`+`).
+    /// Cross at or above `alt1_ft` (`+`; `H`, `J` and `V`, with the altitude on the glide slope
+    /// or vertical path in `alt2_ft`; `C`, whose altitude moves from the second field to
+    /// `alt1_ft`).
     AtOrAbove = 2,
-    /// Cross at or below `alt1_ft` (`-`).
+    /// Cross at or below `alt1_ft` (`-`; `Y`, with the altitude on the vertical path in
+    /// `alt2_ft`).
     AtOrBelow = 3,
     /// Cross at or below `alt1_ft` and at or above `alt2_ft` (`B`).
     Between = 4,
@@ -306,7 +310,8 @@ pub struct CifpProcedureLeg {
     pub alt_constraint: AltitudeConstraintKind,
     /// Primary constraint altitude in feet (`FL200` normalized to `20_000`).
     pub alt1_ft: u32,
-    /// Secondary (lower `"Between"`) altitude in feet.
+    /// Second altitude in feet: the lower one of `Between`, and with any other constraint the
+    /// altitude on the glide slope or vertical path, which is no limit (`0` when unspecified).
     pub alt2_ft: u32,
     /// Maximum IAS speed constraint in knots (`0` when unrestricted).
     pub speed_limit_kt: u16,

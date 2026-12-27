@@ -787,6 +787,12 @@ fn run_build_cifp(
         compiled.counts.approaches,
         manifest_path.display()
     );
+    if compiled.counts.unstored_altitudes > 0 {
+        eprintln!(
+            "==> WARNING: {} altitudes are below sea level or cannot be read; the pack has none there",
+            compiled.counts.unstored_altitudes
+        );
+    }
     let summary =
         serde_json::to_string_pretty(&published).map_err(|e| CliError::Json(e.to_string()))?;
     println!("{summary}");

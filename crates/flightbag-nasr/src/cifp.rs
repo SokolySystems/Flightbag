@@ -59,6 +59,10 @@ pub struct CifpCounts {
     pub approaches: usize,
     /// Total primary procedure legs across `PD`, `PE`, and `PF`.
     pub procedure_legs: usize,
+    /// Altitudes of airways and legs that the file states and the pack leaves out: those below
+    /// sea level, and any that cannot be read. An altitude the file calls unknown is not one.
+    #[serde(default)]
+    pub unstored_altitudes: usize,
 }
 
 /// Complete compiled CIFP airway and terminal procedure dataset for one 28-day AIRAC cycle.
@@ -595,6 +599,17 @@ pub fn compile_cifp_bytes(
             continue;
         }
 
+        let altitude_fields: &[(usize, usize)] = match (cols(line, 5, 6), col_byte(line, 13)) {
+            (b"ER", _) => &[(84, 88), (89, 93), (94, 98)],
+            ([b'P', _], Some(b'D'..=b'F')) => &[(85, 89), (90, 94)],
+            _ => &[],
+        };
+        let unstored = altitude_fields
+            .iter()
+            .filter(|&&(from, to)| !is_storable_altitude(&ascii_trim(cols(line, from, to))))
+            .count();
+        counts.unstored_altitudes = counts.unstored_altitudes.saturating_add(unstored);
+
         if cols(line, 5, 6) == b"ER" {
             let route_ident = ascii_trim(cols(line, 14, 18));
             let fix_ident = ascii_trim(cols(line, 30, 34));
@@ -679,7 +694,8 @@ pub fn compile_cifp_bytes(
             let alt_desc = col_byte(line, 83).unwrap_or(b' ');
             let alt1_ft = parse_arinc_altitude_ft(&ascii_trim(cols(line, 85, 89)));
             let alt2_ft = parse_arinc_altitude_ft(&ascii_trim(cols(line, 90, 94)));
-            let alt_constraint = classify_alt_constraint(alt_desc, alt1_ft, alt2_ft);
+            let (alt_constraint, alt1_ft, alt2_ft) =
+                classify_alt_constraint(alt_desc, alt1_ft, alt2_ft);
             let speed_limit_kt = parse_u16_ascii(cols(line, 100, 102));
 
             let pkey: ProcKey = (
@@ -1106,16 +1122,35 @@ fn parse_arinc_altitude_ft(trimmed: &str) -> u32 {
     trimmed.parse::<u32>().unwrap_or(0)
 }
 
-fn classify_alt_constraint(alt_desc: u8, alt1_ft: u32, alt2_ft: u32) -> AltitudeConstraintKind {
-    if alt1_ft == 0 {
-        return AltitudeConstraintKind::None;
+/// Whether [`parse_arinc_altitude_ft`] keeps what a field says. Blank and `UNKNN` say nothing.
+fn is_storable_altitude(trimmed: &str) -> bool {
+    let digits = trimmed.strip_prefix("FL").map_or(trimmed, str::trim);
+    trimmed.is_empty() || trimmed == "UNKNN" || digits.parse::<u32>().is_ok()
+}
+
+/// Reads the ARINC 424 altitude description (5.29) of a leg together with its two altitudes, and
+/// returns the constraint with the altitudes in the order [`CifpProcedureLeg`] gives them.
+fn classify_alt_constraint(
+    alt_desc: u8,
+    alt1_ft: u32,
+    alt2_ft: u32,
+) -> (AltitudeConstraintKind, u32, u32) {
+    // `C` is the one description whose limit stands in the second field.
+    if alt_desc == b'C' {
+        return if alt2_ft == 0 {
+            (AltitudeConstraintKind::None, alt1_ft, 0)
+        } else {
+            (AltitudeConstraintKind::AtOrAbove, alt2_ft, 0)
+        };
     }
-    match alt_desc {
-        b'+' => AltitudeConstraintKind::AtOrAbove,
-        b'-' => AltitudeConstraintKind::AtOrBelow,
+    let kind = match alt_desc {
+        _ if alt1_ft == 0 => AltitudeConstraintKind::None,
+        b'+' | b'H' | b'J' | b'V' => AltitudeConstraintKind::AtOrAbove,
+        b'-' | b'Y' => AltitudeConstraintKind::AtOrBelow,
         b'B' if alt2_ft > 0 => AltitudeConstraintKind::Between,
         _ => AltitudeConstraintKind::At,
-    }
+    };
+    (kind, alt1_ft, alt2_ft)
 }
 
 fn classify_phase(kind: ProcedureKind, route_type: u8, transition_ident: &str) -> ProcedurePhase {
@@ -1354,5 +1389,53 @@ mod tests {
         for leg in legs {
             assert!(!leg.has_coordinates, "{} has a place", leg.fix_ident);
         }
+    }
+
+    #[test]
+    fn an_altitude_description_says_which_altitude_limits_and_how() {
+        use AltitudeConstraintKind::{At, AtOrAbove, AtOrBelow, Between, None as Unlimited};
+
+        let read = |desc: char, first: &str, second: &str| {
+            let head = "SUSAP KBKFK2FI14   I      020FIXESK2PC0E  F    CF";
+            let leg = format!("{head:<82}{desc} {first:<5}{second:<5}");
+            let legs = legs_of(&[&leg]);
+            (legs[0].alt_constraint, legs[0].alt1_ft, legs[0].alt2_ft)
+        };
+        for (desc, kind) in [
+            (' ', At),
+            ('@', At),
+            ('G', At),
+            ('I', At),
+            ('X', At),
+            ('+', AtOrAbove),
+            ('H', AtOrAbove),
+            ('J', AtOrAbove),
+            ('V', AtOrAbove),
+            ('-', AtOrBelow),
+            ('Y', AtOrBelow),
+            ('B', Between),
+        ] {
+            assert_eq!(read(desc, "05000", "04000"), (kind, 5_000, 4_000), "{desc}");
+            assert_eq!(read(desc, "", "").0, Unlimited, "{desc} without altitudes");
+        }
+        assert_eq!(read('C', "", "04000"), (AtOrAbove, 4_000, 0));
+        assert_eq!(read('C', "05000", "04000"), (AtOrAbove, 4_000, 0));
+        assert_eq!(read('-', "FL360", ""), (AtOrBelow, 36_000, 0));
+    }
+
+    #[test]
+    fn an_altitude_that_is_left_out_is_counted() {
+        let head = "SUSAP KTRMK2FR30   R      030RW30 K2PG0GY M 031TF";
+        let count = |altitudes: &str| {
+            let leg = format!("{:<132}", format!("{head:<84}{altitudes}"));
+            let file = format!("{HEADER:<132}\n{leg}");
+            let compiled = compile_cifp_bytes(file.as_bytes(), "2611", None).expect("compile ok");
+            compiled.counts.unstored_altitudes
+        };
+        assert_eq!(count("-0086"), 1);
+        assert_eq!(count("0A00001800"), 1);
+        assert_eq!(count("FL18001800"), 0);
+        assert_eq!(count("UNKNN"), 0);
+        assert_eq!(count(""), 0);
     }
 }
