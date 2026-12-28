@@ -42,16 +42,27 @@ jobs:
       contents: write
     outputs:
       edition: ${{ steps.pending.outputs.edition }}
-      seed: ${{ steps.pending.outputs.seed }}
-      shards: ${{ steps.pending.outputs.shards }}
+      seed: ${{ steps.pending.outputs.seed || steps.posted.outputs.seed }}
+      shards: ${{ steps.pending.outputs.shards || '[0]' }}
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Build flightbag CLI (release)
-        run: cargo build --locked --release -p flightbag-cli
+      # Most days the posting is pinned already: answered from its Last-Modified, without
+      # building the CLI.
       - name: Is the posting pinned in full?
+        id: posted
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./scripts/publish-terrain.sh posted
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.posted.outputs.pinned != 'true'
+      - uses: Swatinem/rust-cache@v2
+        if: steps.posted.outputs.pinned != 'true'
+      - name: Build flightbag CLI (release)
+        if: steps.posted.outputs.pinned != 'true'
+        run: cargo build --locked --release -p flightbag-cli
+      - name: Plan the posting
         id: pending
+        if: steps.posted.outputs.pinned != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           WORK_DIR: ${{ runner.temp }}/work
@@ -67,12 +78,14 @@ jobs:
           TERRAIN_PLAN="$RUNNER_TEMP/work/terrain/plan.json" FLIGHTBAG_BIN=target/release/flightbag \
             ./scripts/publish-terrain.sh open "$EDITION"
       - uses: actions/upload-artifact@v7
+        if: steps.pending.outputs.edition != ''
         with:
           name: flightbag-cli
           path: target/release/flightbag
           retention-days: 1
       # Every shard splits this one plan, so they agree on who copies which pack.
       - uses: actions/upload-artifact@v7
+        if: steps.pending.outputs.edition != ''
         with:
           name: terrain-shard-plan
           path: ${{ runner.temp }}/work/terrain/plan.json
@@ -225,13 +238,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with:
-          name: flightbag-cli
-          path: ${{ runner.temp }}/bin
       - env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ALARM_DAYS: "14"
-        run: |
-          chmod +x "$RUNNER_TEMP/bin/flightbag"
-          FLIGHTBAG_BIN="$RUNNER_TEMP/bin/flightbag" ./scripts/publish-terrain.sh alarm
+        run: ./scripts/publish-terrain.sh alarm
