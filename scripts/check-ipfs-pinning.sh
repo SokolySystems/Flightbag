@@ -398,4 +398,66 @@ expect_calls '^psa unpin ' 0 "the products signed here keep their pins"
 grep -q "faa_ifr_high (k51unresolvable) does not resolve" "$scratch/run.log" || fail "an unresolved name is reported"
 unknob psa-remote-node
 
+# --- Signed product manifests reach the service as CARs ------------------------------------
+# A signing runner accepts no inbound connection, so the service can only hold a new manifest
+# it was sent; the fake refuses to fetch from an origin it does not hold.
+start_provider
+manifests="$scratch/manifests"
+rm -rf "$manifests"
+mkdir -p "$manifests/export" "$manifests/state"
+for authority in a_one a_two; do
+    jq -n --arg a "$authority" '{schema_version: 2, disclaimer: "test", ipfs: null, entries: [{authority: $a, file: "x.bin"}]}' \
+        >"$manifests/$authority.json"
+    raw_cid "$manifests/$authority.json" >"$manifests/state/$authority.cid"
+    (source scripts/ipfs-pin.sh && source scripts/ipfs-car.sh \
+        && ipfs_car_export "$manifests/$authority.json" "$(cat "$manifests/state/$authority.cid")" "$manifests/export/$authority.car") \
+        || fail "exporting the $authority manifest CAR failed"
+done
+one="$(cat "$manifests/state/a_one.cid")"
+push_manifests() {
+    env "${psa_env[@]}" IPFS_RPC_IMPORT_URL="$base" "${@}" \
+        "$root/scripts/ipns-push-manifests.sh" "$manifests/export" "$manifests/state" 2>"$scratch/run.log"
+}
+forget_calls
+push_manifests || { cat "$scratch/run.log" >&2; fail "pushing the signed manifests failed"; }
+expect_calls '^rpc import ' 2 "every signed manifest is imported"
+expect_calls "^psa replace $one $one -> flightbag-ipns/a_one/manifest-$one $one" 1 \
+    "the import's pin is named under the product's prefix"
+curl -fsS "$base/ipfs/$one" | jq -e '.entries[0].authority == "a_one"' >/dev/null \
+    || fail "a pushed manifest is served without any other provider"
+jq -n --arg n "k51fake" '{a_one: $n, a_two: $n}' >"$manifests/names.json"
+forget_calls
+env IPFS_KUBO_RPC_URL="$base" IPFS_PIN_SERVICE_URL="$base/psa" IPFS_PIN_SERVICE_TOKEN=test-token \
+    "$root/scripts/ipns-pin-service.sh" "$manifests/names.json" "$manifests/state" 2>"$scratch/run.log" \
+    || { cat "$scratch/run.log" >&2; fail "the pin requests after a push failed"; }
+expect_calls '^psa pin flightbag-ipns/a_one ' 0 "a pushed manifest is not requested from the runner again"
+expect_calls '^psa unpin flightbag-ipns/a_one/manifest-' 0 "the pin-service keeps a pushed manifest's pin"
+forget_calls
+push_manifests || fail "a second push of held manifests failed"
+expect_calls '^rpc import ' 0 "a held manifest is not sent again"
+# A manifest the service ends up without fails the run, whatever the cause.
+echo '{"changed": true}' >"$manifests/a_two.json"
+raw_cid "$manifests/a_two.json" >"$manifests/state/a_two.cid"
+rm "$manifests/export/a_two.car"
+push_manifests && fail "a signed manifest without its CAR must fail the push"
+grep -q 'a_two manifest .* was signed without its CAR' "$scratch/run.log" || { cat "$scratch/run.log" >&2; fail "a missing CAR is named"; }
+(source scripts/ipfs-pin.sh && source scripts/ipfs-car.sh \
+    && ipfs_car_export "$manifests/a_two.json" "$(cat "$manifests/state/a_two.cid")" "$manifests/export/a_two.car")
+knob import-fails
+push_manifests && fail "a manifest whose import fails must fail the push"
+unknob import-fails
+knob import-unauthorized
+: >"$provider/requests"
+push_manifests && fail "a refused token must fail the push"
+grep -q 'no manifest is pushed' "$scratch/run.log" || { cat "$scratch/run.log" >&2; fail "a refused token stops the push"; }
+[ "$(grep -c 'dag/import' "$provider/requests")" = 1 ] || fail "after a refused token no further manifest is sent"
+unknob import-unauthorized
+push_manifests || { cat "$scratch/run.log" >&2; fail "the push recovers on the next run"; }
+# The CI step pushes before it asks for pins, and a failed push turns the step red.
+awk '/^ *"\$ROOT\/scripts\/ipns-push-manifests.sh"/ { push = NR } /^ *"\$ROOT\/scripts\/ipns-pin-service.sh"/ { pins = NR } END { exit !(push && pins && push < pins) }' \
+    "$root/scripts/ipns-ci.sh" || fail "ipns-ci.sh must push the signed manifests before the pin requests"
+grep -q '\[ "$pushed" -eq 0 \] || {' "$root/scripts/ipns-ci.sh" || fail "a failed manifest push must fail ipns-ci.sh"
+sed -n '/^  ipns:/,/^  [a-z-]*:$/p' "$root/.github/workflows/airac-pages.yml" | grep -q 'IPFS_RPC_IMPORT_URL: https://rpc.filebase.io' \
+    || fail "the signing job must push to Filebase's RPC"
+
 echo "ipfs-pinning checks passed"
