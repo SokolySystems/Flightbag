@@ -9,9 +9,35 @@ permissions:
   contents: read
 
 jobs:
-  check:
-    name: Flightbag CI
+  # Whether a pull request can change what the Rust gates see; a push to main runs them always.
+  changes:
+    name: Classify the change
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.classify.outputs.rust }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: classify
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$EVENT" != pull_request ] || git diff --name-only "$BASE" "$HEAD" | ./scripts/ci-affects-rust.sh; then
+            echo rust=true >>"$GITHUB_OUTPUT"
+          else
+            echo rust=false >>"$GITHUB_OUTPUT"
+          fi
+
+  rust:
+    name: Rust gates
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -19,8 +45,22 @@ jobs:
           components: rustfmt, clippy
           targets: thumbv7em-none-eabihf, wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: rust-gates
+      - run: ./scripts/ci-rust.sh
+
+  # Every guard, on every change: they exercise the publishing scripts against the CLI.
+  guards:
+    name: Guards
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: guards
       # `scripts/check-ipns-keys.sh` signs with throwaway keys on real Kubo nodes.
       - name: Install Kubo
         run: ./scripts/install-kubo.sh "$RUNNER_TEMP/kubo" >>"$GITHUB_PATH"
-      - name: Run workspace CI suite
-        run: ./scripts/ci.sh
+      - run: ./scripts/run-guards.sh
